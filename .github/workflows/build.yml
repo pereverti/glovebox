@@ -1,13 +1,11 @@
 name: Build and publish
 
-# CI runs for releases only, not for pull requests or ordinary pushes. A release always changes
-# VERSION (the version bump), so other pushes to main don't start this workflow at all; one that
-# changes VERSION or CHANGELOG.md without a new version stops after the Version job.
-# Run it by hand (Actions, Build and publish, Run workflow) to check and build the image in between.
+# The official repository publishes releases from main. In this fork, main only
+# tracks upstream; the custom branch is the sole source of production Docker images.
+# Every push to custom is tested and published. Manual runs in this fork must use custom.
 on:
   push:
-    branches: [main]
-    paths: ['VERSION', 'CHANGELOG.md']
+    branches: [main, custom]
   workflow_dispatch:
 
 concurrency:
@@ -45,12 +43,19 @@ jobs:
           fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
           release=false
+          build=false
+
+          # Official releases are created only in au12/glovebox on main.
           if [ "$GITHUB_REPOSITORY" = "au12/glovebox" ] && [ "$GITHUB_REF" = "refs/heads/main" ]; then
             if ! gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$v" >/dev/null 2>&1; then release=true; fi
+            build=$release
+            if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then build=true; fi
+          # In this fork, only custom is allowed to build and publish the Docker image.
+          elif [ "$GITHUB_REF" = "refs/heads/custom" ]; then
+            build=true
           fi
+
           echo "release=$release" >> "$GITHUB_OUTPUT"
-          build=$release
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then build=true; fi
           echo "build=$build" >> "$GITHUB_OUTPUT"
           echo "Version $v, release: $release"
           if [ "$release" = true ] && ! grep -q "^## v$v " CHANGELOG.md; then
@@ -116,7 +121,7 @@ jobs:
           images: ${{ env.IMAGE }}
           # latest is what Unraid pulls, so it moves only with a release. Runs started by hand get only the sha tag.
           tags: |
-            type=raw,value=latest,enable=${{ needs.version.outputs.release == 'true' }}
+            type=raw,value=latest,enable=${{ needs.version.outputs.release == 'true' || github.ref == 'refs/heads/custom' }}
             type=semver,pattern={{version}},value=v${{ needs.version.outputs.version }},enable=${{ needs.version.outputs.release == 'true' }}
             type=semver,pattern={{major}}.{{minor}},value=v${{ needs.version.outputs.version }},enable=${{ needs.version.outputs.release == 'true' }}
             type=semver,pattern={{major}},value=v${{ needs.version.outputs.version }},enable=${{ needs.version.outputs.release == 'true' && !startsWith(needs.version.outputs.version, '0.') }}
@@ -152,7 +157,7 @@ jobs:
   android:
     name: Android app
     needs: version
-    if: needs.version.outputs.build == 'true'
+    if: needs.version.outputs.build == 'true' && github.repository == 'au12/glovebox'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     defaults:
