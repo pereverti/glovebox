@@ -1,0 +1,110 @@
+name: Sync upstream
+
+on:
+  schedule:
+    # Daily at 04:23 UTC.
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: sync-upstream-main
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Prepare upstream sync PR
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out fork main
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Configure Git and fetch upstream
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/au12/glovebox.git
+          git fetch upstream main
+          git fetch origin main
+
+      - name: Merge upstream main into the sync branch
+        id: sync
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if git ls-remote --exit-code origin refs/heads/sync/upstream-main >/dev/null 2>&1; then
+            git fetch origin sync/upstream-main
+            git switch --track -c sync/upstream-main origin/sync/upstream-main
+          else
+            git switch -c sync/upstream-main origin/main
+          fi
+
+          # Keep the sync branch based on the latest fork main before adding upstream commits.
+          git merge --no-edit origin/main
+
+          # Merge (do not rebase) so upstream commit history remains intact.
+          if ! git merge --no-edit upstream/main; then
+            {
+              echo "## Upstream synchronization needs attention"
+              echo
+              echo "Git found merge conflicts between `pereverti/glovebox:main` and `au12/glovebox:main`."
+              echo "No sync branch was pushed and no existing PR branch was changed."
+              echo "Resolve the conflict manually before the next synchronization."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+          ahead="$(git rev-list --count origin/main..HEAD)"
+          echo "ahead=$ahead" >> "$GITHUB_OUTPUT"
+
+      - name: Push updated sync branch
+        if: steps.sync.outputs.ahead != '0'
+        run: git push origin HEAD:refs/heads/sync/upstream-main
+
+      - name: Create or refresh pull request
+        if: steps.sync.outputs.ahead != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cat > "$RUNNER_TEMP/upstream-sync-pr.md" <<'EOF'
+          This pull request brings the latest commits from **au12/glovebox:main** into **pereverti/glovebox:main**.
+
+          - It is prepared automatically every day and can also be started manually.
+          - Review the changes before merging.
+          - The `custom` branch is not modified by this synchronization.
+          - If Git detects a merge conflict, the workflow stops without pushing the conflicted branch.
+
+          After merging this PR into `main`, changes can be reviewed and selectively integrated into `custom`.
+          EOF
+
+          pr_number="$(gh pr list --repo "$GITHUB_REPOSITORY" --base main --head sync/upstream-main --state open --json number --jq '.[0].number // empty')"
+
+          if [ -n "$pr_number" ]; then
+            gh pr edit "$pr_number" --repo "$GITHUB_REPOSITORY" \
+              --title "Sync upstream au12/glovebox:main" \
+              --body-file "$RUNNER_TEMP/upstream-sync-pr.md"
+            echo "Updated existing upstream sync PR #$pr_number."
+          else
+            gh pr create --repo "$GITHUB_REPOSITORY" \
+              --base main \
+              --head sync/upstream-main \
+              --title "Sync upstream au12/glovebox:main" \
+              --body-file "$RUNNER_TEMP/upstream-sync-pr.md"
+          fi
+
+      - name: Report no upstream changes
+        if: steps.sync.outputs.ahead == '0'
+        run: echo "Fork main already contains all commits from upstream main." >> "$GITHUB_STEP_SUMMARY"
