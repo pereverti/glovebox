@@ -26,7 +26,7 @@ jobs:
           ref: main
           fetch-depth: 0
 
-      - name: Configure Git and fetch upstream
+      - name: Fetch upstream and fork main
         shell: bash
         run: |
           set -euo pipefail
@@ -36,24 +36,19 @@ jobs:
           git fetch upstream main
           git fetch origin main
 
-      - name: Merge upstream main into the sync branch
+      - name: Merge upstream main into a fresh sync branch
         id: sync
         shell: bash
         run: |
           set -euo pipefail
 
-          if git ls-remote --exit-code origin refs/heads/sync/upstream-main >/dev/null 2>&1; then
-            git fetch origin sync/upstream-main
-            git switch --track -c sync/upstream-main origin/sync/upstream-main
-          else
-            git switch -c sync/upstream-main origin/main
-          fi
+          # Rebuild the automation branch from the current fork main on every run.
+          # This also works when the previous PR was merged with squash or rebase.
+          git switch --create sync/upstream-main origin/main
 
-          # Keep the sync branch based on the latest fork main before adding upstream commits.
-          git merge --no-edit origin/main
-
-          # Merge (do not rebase) so upstream commit history remains intact.
+          # A conflict stops the run before anything is pushed.
           if ! git merge --no-edit upstream/main; then
+            git merge --abort || true
             {
               echo "## Upstream synchronization needs attention"
               echo
@@ -64,15 +59,20 @@ jobs:
             exit 1
           fi
 
-          ahead="$(git rev-list --count origin/main..HEAD)"
-          echo "ahead=$ahead" >> "$GITHUB_OUTPUT"
+          # Compare file trees, not commit counts: this avoids duplicate PRs
+          # when the previous upstream PR was merged with squash.
+          if git diff --quiet origin/main HEAD; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Push updated sync branch
-        if: steps.sync.outputs.ahead != '0'
-        run: git push origin HEAD:refs/heads/sync/upstream-main
+        if: steps.sync.outputs.changed == 'true'
+        run: git push --force origin HEAD:refs/heads/sync/upstream-main
 
       - name: Create or refresh pull request
-        if: steps.sync.outputs.ahead != '0'
+        if: steps.sync.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -105,6 +105,6 @@ jobs:
               --body-file "$RUNNER_TEMP/upstream-sync-pr.md"
           fi
 
-      - name: Report no upstream changes
-        if: steps.sync.outputs.ahead == '0'
-        run: echo "Fork main already contains all commits from upstream main." >> "$GITHUB_STEP_SUMMARY"
+      - name: Report no upstream file changes
+        if: steps.sync.outputs.changed == 'false'
+        run: echo "No upstream file changes to propose." >> "$GITHUB_STEP_SUMMARY"
