@@ -53,7 +53,7 @@ jobs:
             {
               echo "## Upstream synchronization needs attention"
               echo
-              echo "Git found merge conflicts between `pereverti/glovebox:main` and `au12/glovebox:main`."
+              echo 'Git found merge conflicts between pereverti/glovebox:main and au12/glovebox:main.'
               echo "No changes were pushed to main."
               echo "Resolve the conflict manually before the next synchronization."
             } >> "$GITHUB_STEP_SUMMARY"
