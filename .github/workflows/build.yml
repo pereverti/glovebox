@@ -6,6 +6,11 @@ name: Build and publish
 on:
   push:
     branches: [main, custom]
+    # Compose-only image updates do not change the Glovebox application image.
+    paths-ignore:
+      - 'docker-compose*.yml'
+      - 'renovate.json'
+      - '.github/workflows/renovate.yml'
   workflow_dispatch:
 
 concurrency:
