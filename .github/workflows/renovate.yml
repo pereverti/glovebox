@@ -1,8 +1,13 @@
 name: Monitor Docker images
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'renovate.json'
+      - '.github/workflows/renovate.yml'
   schedule:
-    # Every Monday at 02:00 UTC (03:00 in Luxembourg during winter).
+    # Weekly check: 03:00 in Luxembourg during winter, 04:00 during summer.
     - cron: '0 2 * * 1'
   workflow_dispatch:
 
@@ -25,3 +30,5 @@ jobs:
         uses: renovatebot/github-action@cd01a7e29b5091242878d716318b19d554f7ee30 # v48.0.3
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          RENOVATE_REPOSITORIES: ${{ github.repository }}
