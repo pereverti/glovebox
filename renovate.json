@@ -6,6 +6,7 @@
   "baseBranches": [
     "custom"
   ],
+  "branchPrefix": "renovate-docker/",
   "enabledManagers": [
     "dockerfile",
     "docker-compose"
