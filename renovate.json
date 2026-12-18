@@ -1,0 +1,31 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended"
+  ],
+  "baseBranches": [
+    "custom"
+  ],
+  "enabledManagers": [
+    "dockerfile",
+    "docker-compose"
+  ],
+  "pinDigests": true,
+  "ignoreDeps": [
+    "ghcr.io/pereverti/glovebox"
+  ],
+  "packageRules": [
+    {
+      "matchManagers": [
+        "dockerfile"
+      ],
+      "groupName": "Glovebox Docker build and runtime base images"
+    },
+    {
+      "matchManagers": [
+        "docker-compose"
+      ],
+      "groupName": "Docker Compose service images"
+    }
+  ]
+}
