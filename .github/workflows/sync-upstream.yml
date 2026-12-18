@@ -1,0 +1,120 @@
+name: Sync upstream
+
+on:
+  schedule:
+    # Daily at 04:23 UTC.
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: sync-upstream-main
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.ref == 'refs/heads/main'
+    name: Sync upstream and prepare custom promotion
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out fork main
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Fetch upstream and fork branches
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/au12/glovebox.git
+          git fetch upstream main
+          git fetch origin main
+          git fetch origin custom
+
+      - name: Merge upstream directly into fork main
+        id: sync
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # Work on the fork's main branch, preserving fork-only workflow files.
+          git switch --force-create main origin/main
+
+          # Never force-push. If there is a conflict, abort and leave main untouched.
+          if ! git merge --no-edit upstream/main; then
+            git merge --abort || true
+            {
+              echo "## Upstream synchronization needs attention"
+              echo
+              echo 'Git found merge conflicts between pereverti/glovebox:main and au12/glovebox:main.'
+              echo "No changes were pushed to main."
+              echo "Resolve the conflict manually before the next synchronization."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+          if git diff --quiet origin/main HEAD; then
+            echo "upstream_changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "upstream_changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Push updated fork main
+        if: steps.sync.outputs.upstream_changed == 'true'
+        run: git push origin HEAD:refs/heads/main
+
+      - name: Check whether main needs promoting to custom
+        id: promotion
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Compare file trees so a PR is opened only when main has content
+          # that is not yet present in custom.
+          if git diff --quiet origin/custom HEAD; then
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create or refresh main-to-custom pull request
+        if: steps.promotion.outputs.needed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cat > "$RUNNER_TEMP/main-to-custom-pr.md" <<'EOF'
+          This pull request promotes the latest reviewed upstream code from **pereverti/glovebox:main** into **pereverti/glovebox:custom**.
+
+          - The `main` branch is synchronized directly from **au12/glovebox:main**.
+          - This is the only routine code-integration PR: `main` → `custom`.
+          - Review the upstream changes and check for conflicts with custom patches before merging.
+          - Docker production images are built from `custom`, never from the fork's `main`.
+          EOF
+
+          pr_number="$(gh pr list --repo "$GITHUB_REPOSITORY" --base custom --head "$GITHUB_REPOSITORY_OWNER:main" --state open --json number --jq '.[0].number // empty')"
+
+          if [ -n "$pr_number" ]; then
+            gh pr edit "$pr_number" --repo "$GITHUB_REPOSITORY" \
+              --title "Promote upstream updates: main → custom" \
+              --body-file "$RUNNER_TEMP/main-to-custom-pr.md"
+            echo "Updated existing main-to-custom PR #$pr_number."
+          else
+            gh pr create --repo "$GITHUB_REPOSITORY" \
+              --base custom \
+              --head "$GITHUB_REPOSITORY_OWNER:main" \
+              --title "Promote upstream updates: main → custom" \
+              --body-file "$RUNNER_TEMP/main-to-custom-pr.md"
+          fi
+
+      - name: Report no upstream or promotion changes
+        if: steps.sync.outputs.upstream_changed == 'false' && steps.promotion.outputs.needed == 'false'
+        run: echo "No upstream updates and no main-to-custom promotion are needed." >> "$GITHUB_STEP_SUMMARY"
