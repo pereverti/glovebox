@@ -4,6 +4,9 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <!-- Supplied by the Docker build workflow; local builds remain explicitly unidentified. -->
+    <GloveboxBuildCommit Condition="'$(GloveboxBuildCommit)' == ''">unknown</GloveboxBuildCommit>
+    <GloveboxBuildDate Condition="'$(GloveboxBuildDate)' == ''">unknown</GloveboxBuildDate>
   </PropertyGroup>
 
   <ItemGroup>
@@ -23,7 +26,7 @@
       <GloveboxVersionText>@(GloveboxVersionLine)</GloveboxVersionText>
     </PropertyGroup>
     <Error Condition="'$(GloveboxVersionText.Trim())' == ''" Text="The VERSION file is empty." />
-    <WriteLinesToFile File="$(IntermediateOutputPath)GloveboxVersion.g.cs" Overwrite="true" WriteOnlyWhenDifferent="true" Lines="namespace CarCareTracker.Helper { public static partial class StaticHelper { /// &lt;summary&gt;Glovebox release version, from the VERSION file.&lt;/summary&gt;%0A public const string GloveboxVersion = &quot;$(GloveboxVersionText.Trim())&quot;%3B } }" />
+    <WriteLinesToFile File="$(IntermediateOutputPath)GloveboxVersion.g.cs" Overwrite="true" WriteOnlyWhenDifferent="true" Lines="namespace CarCareTracker.Helper { public static partial class StaticHelper { /// &lt;summary&gt;Glovebox release version, from the VERSION file.&lt;/summary&gt;%0A public const string GloveboxVersion = &quot;$(GloveboxVersionText.Trim())&quot;%3B public const string BuildCommit = &quot;$(GloveboxBuildCommit)&quot;%3B public const string BuildDate = &quot;$(GloveboxBuildDate)&quot;%3B } }" />
     <ItemGroup>
       <Compile Include="$(IntermediateOutputPath)GloveboxVersion.g.cs" />
     </ItemGroup>
