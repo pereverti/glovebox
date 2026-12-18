@@ -21,11 +21,23 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Check for the upstream sync token
+        env:
+          UPSTREAM_SYNC_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
+        shell: bash
+        run: |
+          if [ -z "$UPSTREAM_SYNC_TOKEN" ]; then
+            echo "::error::Add the UPSTREAM_SYNC_TOKEN repository secret. It needs Contents: write, Workflows: write and Pull requests: write."
+            exit 1
+          fi
+
       - name: Check out fork main
         uses: actions/checkout@v7
         with:
           ref: main
           fetch-depth: 0
+          token: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
+          persist-credentials: true
 
       - name: Fetch upstream and fork branches
         shell: bash
@@ -86,7 +98,7 @@ jobs:
       - name: Create or refresh main-to-custom pull request
         if: steps.promotion.outputs.needed == 'true'
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
