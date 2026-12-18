@@ -385,7 +385,7 @@ namespace CarCareTracker.Helper
         public static void InitMessage(IConfiguration config)
         {
             Console.WriteLine($"Glovebox {GloveboxVersion} (based on LubeLogger {VersionNumber})");
-            Console.WriteLine("GitHub: https://github.com/au12/glovebox");
+            Console.WriteLine("GitHub: https://github.com/pereverti/glovebox");
             Console.WriteLine("LubeLogger documentation: https://docs.lubelogger.com");
             var mailConfig = config.GetSection("MailConfig").Get<MailConfig>();
             if (mailConfig != null && !string.IsNullOrWhiteSpace(mailConfig.EmailServer))
