@@ -112,7 +112,15 @@ jobs:
           - Docker production images are built from `custom`, never from the fork's `main`.
           EOF
 
-          pr_number="$(gh pr list --repo "$GITHUB_REPOSITORY" --base custom --head "$GITHUB_REPOSITORY_OWNER:main" --state open --json number --jq '.[0].number // empty')"
+          # Look up by the source branch name within this repository. This is
+          # more robust than relying on the --head owner:branch filter.
+          find_promotion_pr() {
+            gh pr list --repo "$GITHUB_REPOSITORY" --base custom --state open \
+              --json number,headRefName \
+              --jq '[.[] | select(.headRefName == "main")][0].number // empty'
+          }
+
+          pr_number="$(find_promotion_pr)"
 
           if [ -n "$pr_number" ]; then
             gh pr edit "$pr_number" --repo "$GITHUB_REPOSITORY" \
@@ -120,11 +128,24 @@ jobs:
               --body-file "$RUNNER_TEMP/main-to-custom-pr.md"
             echo "Updated existing main-to-custom PR #$pr_number."
           else
-            gh pr create --repo "$GITHUB_REPOSITORY" \
+            # A PR can appear between the lookup and create (for example, if
+            # two workflow runs overlap). If create reports that one already
+            # exists, look it up again and refresh it instead of failing.
+            if ! gh pr create --repo "$GITHUB_REPOSITORY" \
               --base custom \
               --head "$GITHUB_REPOSITORY_OWNER:main" \
               --title "Promote upstream updates: main → custom" \
-              --body-file "$RUNNER_TEMP/main-to-custom-pr.md"
+              --body-file "$RUNNER_TEMP/main-to-custom-pr.md"; then
+              pr_number="$(find_promotion_pr)"
+              if [ -z "$pr_number" ]; then
+                echo "::error::Could not create the promotion PR and no existing main-to-custom PR was found."
+                exit 1
+              fi
+              gh pr edit "$pr_number" --repo "$GITHUB_REPOSITORY" \
+                --title "Promote upstream updates: main → custom" \
+                --body-file "$RUNNER_TEMP/main-to-custom-pr.md"
+              echo "Refreshed existing main-to-custom PR #$pr_number after create reported a duplicate."
+            fi
           fi
 
       - name: Report no upstream or promotion changes
