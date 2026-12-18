@@ -1,0 +1,27 @@
+name: Monitor Docker images
+
+on:
+  schedule:
+    # Every Monday at 02:00 UTC (03:00 in Luxembourg during winter).
+    - cron: '0 2 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  renovate:
+    name: Check Docker image updates
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository configuration
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Run Renovate
+        uses: renovatebot/github-action@cd01a7e29b5091242878d716318b19d554f7ee30 # v48.0.3
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
