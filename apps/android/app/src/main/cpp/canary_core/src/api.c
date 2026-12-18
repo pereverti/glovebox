@@ -162,6 +162,7 @@ static void api_status(cn_engine *e, cn_api_resp *r)
     cn_jw_key(&w, "storage");
     cn_jw_obj(&w);
     cn_jw_kbool(&w, "present", storage);
+    cn_jw_kstr(&w, "kind", storage && e->pf.storage_kind ? e->pf.storage_kind(e->pf.ctx) : "sd");
     cn_jw_kint(&w, "total", (long long)total);
     cn_jw_kint(&w, "free", (long long)freeb);
     cn_jw_kbool(&w, "logging", e->cfg.log_enabled);
@@ -871,6 +872,55 @@ bool cn_api_handle(cn_engine *e, const cn_api_req *req, cn_api_resp *r)
         } else {
             e->format_requested = true;
             ok_only(r);
+        }
+    } else if (get && !strcmp(p, "link")) {
+        /* pairing a phone over Bluetooth */
+        cn_jw w;
+        cn_jw_init(&w, &r->body);
+        cn_jw_obj(&w);
+        cn_jw_kstr(&w, "code", e->link_code);
+        cn_jw_kint(&w, "phones", cn_link_phone_count(e));
+        cn_jw_end_obj(&w);
+    } else if (post && !strcmp(p, "link/new-code") && !req->phone_app) {
+        cn_link_forget_phones(e);
+        cn_link_new_code(e);
+        ok_only(r);
+    } else if (post && !strcmp(p, "mark")) {
+        /* "Mark this moment": a marker in the drive being recorded, with an optional note */
+        cJSON *d = cJSON_Parse(req->body ? req->body : "");
+        const cJSON *n = cJSON_GetObjectItemCaseSensitive(d, "note");
+        char note[120] = "";
+        if (cJSON_IsString(n)) cn_strlcpy(note, n->valuestring, sizeof(note));
+        cJSON_Delete(d);
+        double at = cn_trip_mark(e, note);
+        if (at < 0) {
+            fail(r, 409, "No drive is being recorded right now.");
+        } else {
+            char buf[64];
+            snprintf(buf, sizeof(buf), "{\"ok\":true,\"at_s\":%.0f}", at);
+            cn_buf_puts(&r->body, buf);
+        }
+    } else if (post && !strcmp(p, "codes/clear")) {
+        cJSON *d = cJSON_Parse(req->body ? req->body : "");
+        const cJSON *c = cJSON_GetObjectItemCaseSensitive(d, "confirm");
+        bool confirmed = cJSON_IsString(c) && !strcmp(c->valuestring, "clear");
+        cJSON_Delete(d);
+        if (!req->phone_app) {
+            fail(r, 403, "Trouble codes can only be cleared from the Glovebox phone app.");
+        } else if (!confirmed) {
+            fail(r, 400, "Send {\"confirm\":\"clear\"} after the person has confirmed.");
+        } else {
+            char why[160] = "";
+            cn_buf cleared;
+            cn_buf_init(&cleared);
+            if (cn_clear_codes(e, why, sizeof(why), &cleared) != 0) {
+                fail(r, 409, why);
+            } else {
+                cn_buf_puts(&r->body, "{\"ok\":true,\"cleared\":");
+                cn_buf_put(&r->body, cleared.p ? cleared.p : "[]", cleared.len);
+                cn_buf_puts(&r->body, "}");
+            }
+            cn_buf_free(&cleared);
         }
     } else if (post && !strcmp(p, "time")) {
         api_time(e, req, r);

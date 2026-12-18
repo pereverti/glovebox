@@ -4,31 +4,22 @@ Where Glovebox is headed. Nothing here has a date. The device side has its own r
 
 ## Shipped
 
+- **0.6.0** A sturdier base: a database that can't be reached is reported as that, never as an empty garage or a record "added" that wasn't; one PostgreSQL pool; an index so opening a car doesn't read every car's records; dates that stay on the day you entered after a time zone change. The full typed API under `/api/app`, which the apps now add records through (costs typed in the app were stored a hundredfold on servers that write decimals with a comma). A setting for the + button on a phone, a quicker fuel form, a pointer to the section switches on a new server.
+- **0.5.0** The Android app (replacing OdoSync) and the iPhone app; CANary over Bluetooth with CANary 0.3.0: its pages on the phone, drives carried home without Wi-Fi, critical alerts, clearing codes from the app; Check a car, a mileage log, safety recalls, a page for the mechanic, marked moments and noticed fill-ups.
 - **0.4.0** "What does this mean?" for every finding, reading and code; the car's own self-tests, freeze frames and battery health; service reminders that follow the car's own countdown; a tuned engine judged as one. With CANary 0.2.0: the BMW N55 and the Tiguan's full readings.
 - **0.3.0** CANary diagnostics in the main release behind a server-wide switch that is off by default; CANary's data in backups; `latest` moves only with a release.
 - **0.2.1** Security fixes from LubeLogger 1.7.5.
 - **0.2.0** The rebuilt maintenance report.
 - **0.1.0** The redesign: a garage that shows what needs attention, a vehicle overview built around upcoming work, a phone-first layout, rendered notes, the attachment viewer, ntfy notifications with an early heads-up, hiding cost tracking.
 
-## Planned, in this order
+## Next
 
-### 1. An Android app
-
-Glovebox on the phone: the garage, what's due, reminders, quick add for fuel, odometer and service, notes and documents kept on the phone for when there is no signal, and the CANary section. It talks to a Bluetooth OBD-II dongle in the car and carries odometer readings and drive logs to the server. It replaces [OdoSync](https://github.com/au12/OdoSync) and keeps its manners: it stays out of the way of Android Auto, and holds no connection to the dongle when you are not in the car.
-
-### 2. An iPhone app, and Bluetooth in the CANary firmware
-
-The same app for iPhone, and a Bluetooth link in the CANary firmware so a phone can carry a WiCAN Pro's drives home. Wi-Fi at home stays as the fallback, and the SD card becomes optional.
-
-### 3. Extras
-
-- **Clear trouble codes** from the phone app: engine off, after a confirmation that says what is erased, and written into the vehicle's history. The one thing that will ever write to the car.
-- **Used-car check:** plug into a car you are looking at and get a report to share: codes from every control unit, self-test readiness, recently cleared codes, and the mileage stored in different places compared.
-- **Trip and mileage log:** every drive with its start and end place and distance, tagged business or personal, exportable.
-- **Mark this moment:** a button to bookmark an intermittent problem as it happens, so the log keeps the seconds around it at full rate.
-- **Fill-up detection:** a refuel noticed from the fuel level becomes a fuel record to complete.
-- **Recalls:** open safety recalls for each vehicle.
-- **Mechanic handoff:** one tap turns a finding into a page to hand over: what was measured, the graphs, the conditions when a code was stored, and the likely causes.
+- A used-car report to share (the Check a car page as a document), and the mileage stored in different control units compared, where a car exposes them.
+- Start and end places in the mileage log, from the phone.
+- Screenshots of the apps and the new pages in the README.
+- Native screens in the apps for the sections that still open a web page (planner, supplies, taxes), on the new API.
+- Writing inspections through the API, and deleting from the apps (a phone's token can view and edit only).
+- Dates in records imported from LubeLogger's file database into PostgreSQL carry a time zone offset and can still shift when the server's zone changes.
 
 ## Ideas
 

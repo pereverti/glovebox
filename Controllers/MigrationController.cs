@@ -80,7 +80,7 @@ namespace CarCareTracker.Controllers
             var fullFileName = _fileHelper.GetFullFilePath(tempPath, false);
             try
             {
-                var pgDataSource = NpgsqlDataSource.Create(_configHelper.GetServerPostgresConnection());
+                var pgDataSource = CarCareTracker.External.Implementations.PostgresShared.DataSource(_configHelper.GetServerPostgresConnection());
                 InitializeTables(pgDataSource);
                 //pull records
                 var vehicles = new List<Vehicle>();
@@ -544,7 +544,7 @@ namespace CarCareTracker.Controllers
             }
             try
             {
-                var pgDataSource = NpgsqlDataSource.Create(_configHelper.GetServerPostgresConnection());
+                var pgDataSource = CarCareTracker.External.Implementations.PostgresShared.DataSource(_configHelper.GetServerPostgresConnection());
                 InitializeTables(pgDataSource);
                 //pull records
                 var vehicles = new List<Vehicle>();
@@ -574,6 +574,11 @@ namespace CarCareTracker.Controllers
 
                 var userhouseholdrecords = new List<UserHousehold>();
                 var apikeyrecords = new List<APIKey>();
+                //Glovebox: read the dates as the days that were entered, using the zones this file was written in.
+                using (var db = new LiteDatabase(fullFileName))
+                {
+                    CalendarDateMapper.LearnZones(db, remember: false);
+                }
                 #region "Part1"
                 using (var db = new LiteDatabase(fullFileName))
                 {

@@ -1,14 +1,14 @@
 # Phone apps
 
-The Glovebox apps for Android and iPhone are being built in this repository (`apps/android`,
-`apps/ios`). They keep your garage, what's due, notes and documents on the phone for offline use,
+The Glovebox apps for Android and iPhone, from 0.5.0, are built in this repository (`apps/android`,
+`apps/ios`) and come with every release: the APK is attached to it, the iPhone app goes to TestFlight. They keep your garage, what's due, notes and documents on the phone for offline use,
 add fuel, odometer and service records in a few taps, show the CANary report, and carry the
 CANary device's drives and odometer to the server. Everything else opens the web pages inside the
 app, already signed in. The Android app replaces OdoSync.
 
 Nothing here changes a server that no phone uses.
 
-## The Android app so far
+## The Android app
 
 `apps/android` started as a copy of OdoSync (its `main` branch, 0.1.2), renamed to `com.au12.glovebox`,
 so everything OdoSync does carries over unchanged: the dash odometer over Bluetooth LE from a Veepeak
@@ -30,8 +30,34 @@ The engine is copied in from au12/CANary by `apps/android/tools/sync-canary.sh` 
 `app/src/main/cpp/canary_core`, profiles and device pages in `app/src/main/assets/canary`). CANary is
 GPL-3.0, so an APK that contains it is GPL-3.0 as a whole.
 
-Not in it yet: the CANary dongle's own Bluetooth link (phase 4). Nothing here has been tried on a
-phone in a car; it has been built and tested in CI and on a computer only.
+**CANary in the car over Bluetooth.** With a WiCAN Pro running CANary 0.3.0 or later, **Settings >
+CANary in the car** finds it and pairs. The pairing code comes from Glovebox (CANary sends it with
+every check-in over Wi-Fi, and Glovebox gives it only to people who can edit that car), or is typed in
+from CANary's **Device > Phone app** page. After that the app connects only while the phone is on the
+car's Bluetooth or CANary's pages are open in the app, and lets go a few minutes after you leave, or
+as soon as CANary has finished sending its drive through the phone. Over the link:
+
+- CANary's own pages (the heart icon on the Drive tab): live readings, checks, codes, the car's tests.
+- Uploads through the phone: when CANary has no Wi-Fi its check-ins and drives go to Glovebox through
+  the phone. The phone only sends them to the Glovebox server it is signed in to.
+- Mark this moment: a button in the notification while driving (Android) or in the CANary tab
+  (iPhone) puts a marker in the drive; it shows on the drive's charts in Glovebox.
+- Fill-ups: when CANary notices the tank was filled, the car's Due list offers to add the fuel record,
+  with the date and odometer filled in, until there is one.
+- Critical findings: when a check turns critical during a drive, CANary pushes it to the phone and the
+  app alerts once, with sound (the only sound it makes). Everything else waits for the drive's summary.
+  With CANary running on the phone, the app checks the engine's findings between odometer reads.
+- Clearing trouble codes, on the Codes page, with the ignition on and the engine off, after a second
+  confirmation. Nothing else the app or CANary does ever changes the car. A note goes into the car's
+  history in Glovebox listing the codes that were cleared (it waits on the phone if offline). The same
+  works with CANary running on the phone with an ELM327 dongle.
+
+The link keeps to the lowest-power Bluetooth connection interval except while something is moving,
+like the odometer dongle's, so it stays out of Android Auto's way. The protocol is in au12/CANary
+`docs/phone-link.md`.
+
+Nothing here has been tried on a phone in a car; it has been built and tested in CI and on a computer
+only.
 
 Tests: `./gradlew :app:testDebugUnitTest :app:lintDebug` in `apps/android`. The screen tests use
 Robolectric, which downloads an Android runtime on first use.
@@ -46,6 +72,34 @@ Robolectric, which downloads an Android runtime on first use.
 
 The screenshots are taken by the app's screen tests against made-up data (`-PrecordScreenshots`; CI
 keeps them in the Android artifact).
+
+## The iPhone app
+
+`apps/ios` is a native SwiftUI app (iOS 17 and later, iPhone and iPad), `com.au12.glovebox`, built from
+an XcodeGen `project.yml`. It has the same native core as the Android app:
+
+- **Garage**: every car with what's due first, notes and the documents on records kept offline
+  (opened with Quick Look), the car's CANary week, and any other page of the web app, signed in.
+- **Quick add** for fuel, odometer and service. Records go through an outbox, so nothing is lost
+  offline, and are sent at the next sync. Syncs on opening the app and in the background when iOS
+  allows.
+- **Sign-in** with a password, the QR code from **Link a phone** (camera), a tapped `glovebox://link`
+  code, or an API key. The token is kept in the Keychain.
+- **CANary in the car over Bluetooth**, the same protocol and rules as on Android: pair from Settings
+  (the code comes from Glovebox, or is typed in), CANary's own pages in the **CANary** tab, its drives
+  carried to Glovebox through the phone when it has no Wi-Fi (only to the server the phone is signed in
+  to), and clearing trouble codes with the engine off after a confirmation, noted in the car's history.
+  iOS keeps a pending connection to the paired CANary and makes it when CANary starts advertising,
+  which it only does while the car is on or just after, so the phone connects in the car without
+  scanning, also with the app closed (Bluetooth state restoration).
+
+Not on the iPhone: the odometer and CANary's checks through an ELM327 dongle (the Android app's
+OdoSync side). The iPhone is meant for a car with a WiCAN Pro on CANary, which reads the odometer
+itself.
+
+CI builds it on every release and every run started by hand: the unit tests run on a simulator, an
+unsigned `Glovebox-X.Y.Z-unsigned.ipa` goes on the release, and a signed build goes to TestFlight when
+the `APPLE_*` secrets are set (the same as Tidepool's). Nothing here has been run on an iPhone yet.
 
 ## Signing a phone in
 
@@ -74,7 +128,65 @@ All routes take the token in the `x-api-key` header.
 | `GET /api/app/guide` | The "What does this mean?" guide, with an ETag so an unchanged copy isn't downloaded again. |
 | `GET /api/app/web?to=/path` | Opens a page of the web app inside the app: sets the normal sign-in cookie for the token's user and redirects to the page. Only app tokens, only pages of this server. |
 
-Records are added with the upstream API that already exists (`/api/vehicle/gasrecords/add`,
-`/api/vehicle/odometerrecords/add`, `/api/vehicle/servicerecords/add` and so on), and documents are
-downloaded from their `/documents/...` address with the same token. CANary drives and check-ins go
-through the device API described in [canary.md](canary.md).
+Documents are downloaded from their `/documents/...` address with the same token. CANary drives and
+check-ins go through the device API described in [canary.md](canary.md).
+
+## The full API: records, vehicles, files
+
+From Glovebox 0.6. Everything the web pages keep about a car can be read and written under
+`/api/app`, by the apps or by anything else with a token or an API key.
+
+It differs from LubeLogger's `/api/vehicle` routes (which are all still there) in one way that
+matters: **it is typed and the same on every server.** `/api/vehicle` answers and accepts text in
+the server's language, so a cost is `"89.50"` on one server and `"89,50"` on another, and a date is
+`"12/01/2026"` or `"01.12.2026"`. Under `/api/app`:
+
+- a date is `"2026-12-01"`,
+- a number is a number (`89.5`; a string holding one written with a decimal point is also taken),
+- a flag is `true` or `false`,
+- tags are a list (`["oil", "diy"]`),
+- every answer is `{"ok": true, ...}` or `{"ok": false, "error": "..."}` with a matching status code.
+
+Writes are handed to the same code the web pages and `/api/vehicle` run, so everything that goes with
+a write is identical: the automatic odometer entry, supplies returned when a record is deleted,
+webhooks, and who may do what.
+
+| Route | What it does |
+| --- | --- |
+| `GET /api/app/meta` | The record kinds with their fields (name, type, required, read-only), your custom fields per kind, which sections are switched on, the units in use, and what this token may do (`View`, `Edit`, `Delete`). |
+| `GET /api/app/vehicles` | Every vehicle you can see, sold ones included, with its odometer and whether you may edit or delete in it. |
+| `GET /api/app/vehicles/{id}/summary` | A car at a glance: odometer, how many records of each kind, what each kind has cost and the total (left out when costs are hidden), fuel volume and average economy, first and last record dates. |
+| `GET /api/app/vehicles/{id}/records/{kind}` | That car's records of one kind, newest first: `{"total", "records"}`. Optional `from`, `to` (dates), `tag`, `limit`, `offset`. |
+| `GET /api/app/vehicles/{id}/records/{kind}/{recordId}` | One record. |
+| `POST /api/app/vehicles/{id}/records/{kind}` | Adds a record; answers 201 with the stored record. |
+| `PUT /api/app/vehicles/{id}/records/{kind}/{recordId}` | Changes a record. Send only the fields that change; the rest keep their values. |
+| `DELETE /api/app/vehicles/{id}/records/{kind}/{recordId}` | Deletes a record. Needs the `Delete` permission. |
+| `POST /api/app/files` | Stores files (multipart form, field `documents`) and answers with `{"files": [{"name", "url"}]}` to put in a record's `files`. Same allowed extensions as the web page. |
+
+The kinds are `service`, `repair`, `upgrade`, `fuel`, `odometer`, `tax`, `note`, `reminder`, `plan`,
+`supply`, `equipment` and `inspection`. Inspections can only be read for now (upstream has no way to
+write one through an API either). `/api/app/meta` is the reference for each kind's fields; for example:
+
+```
+POST /api/app/vehicles/1/records/fuel
+{"date": "2026-12-05", "odometer": 61200, "fuelConsumed": 12.345, "cost": 41.07,
+ "isFillToFull": true, "missedFuelUp": false}
+
+201 {"ok": true, "kind": "fuel", "record": {"id": 14, "vehicleId": 1, "date": "2026-12-05",
+     "odometer": 61200, "fuelConsumed": 12.345, "cost": 41.07, "isFillToFull": true,
+     "missedFuelUp": false, "fuelEconomy": 31.2, "unitCost": 3.327, "distance": 385, ...}}
+```
+
+Fuel records also carry `fuelEconomy`, `unitCost` and `distance`, and reminders `urgency`, `dueDays`
+and `dueDistance`; those are worked out by the server and can't be written.
+
+**A phone's token can view and edit, not delete.** That is how app tokens have been issued since 0.5,
+and it is unchanged: deleting from the app answers 403. A normal API key with the Delete permission,
+or a signed-in browser, can delete through these routes.
+
+A record can only be reached through the car it belongs to: another car's address answers 404.
+
+From 0.6 the apps add records through these routes. Before that they used `/api/vehicle/.../add`, and
+on a server whose language writes decimals with a comma (German, French and many others) a cost of
+41.07 typed in the app was stored as 4107. The apps still fall back to the old routes on a server
+older than 0.6.

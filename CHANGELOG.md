@@ -1,9 +1,56 @@
 # Changelog
 
-## Unreleased
+## v0.6.0 — 2026-12-18
+
+A sturdier base under the same records, and the whole of Glovebox available as an API. Nothing about how records are stored changes: LubeLogger still reads and writes the same data.
+
+```
+ghcr.io/au12/glovebox:0.6.0
+```
+
+The Android app is `Glovebox-0.6.0.apk` below; the iPhone app is in TestFlight. Update the apps with the server: they add records through the new API (and still work with a 0.5 server). The database changes were tried against LiteDB and a real PostgreSQL 16, including stopping it under the running app; the apps' changes were built and tested in CI only, not on a phone. Back up before upgrading, as with any release that touches the database layer.
+
+### Added
+- **The full API under `/api/app`.** Every record kind (service, repair, upgrade, fuel, odometer, tax, note, reminder, plan, supply, equipment; inspections read-only), your vehicles, a per-car summary and file uploads. Unlike `/api/vehicle`, it is typed and the same on every server: dates are `2026-12-01`, numbers are numbers, flags are `true` or `false`, tags are a list, whatever language the server runs in. A change sends only the fields that change. Writes run the same code as the web pages, so the automatic odometer entry, webhooks and permissions behave identically. See [docs/apps.md](docs/apps.md).
+- **A setting for the + button on a phone** (Settings > Vehicles): ask what to add, as before, or go straight to the record you add most, such as a fill-up. The full list stays under More. From #13.
+- **A pointer on a new server.** A new install shows only the overview until you switch sections on; the vehicle page now says so and takes you to the switches.
+
+### Changed
+- **A quicker fuel form on phones.** The fields that matter come first, the rest opens with a tap, and a new fill-up shows "Today" with a way to change the date. From #13 (thanks, vegasit). Every record form on a phone gets the same larger fields.
+- **Fuel cards on phones** lead with the date and the fuel economy instead of an unlabelled cost.
+- **What's due in the garage** wraps to two lines on a phone instead of being cut off.
+- **Uploaded images are kept by the browser for a day**, so moving between pages doesn't download them again. From #12 (thanks, vegasit).
+- **Opening a car no longer reads every car's records.** Both databases get an index on the vehicle. With a few cars you won't notice; with hundreds, one car's records load in milliseconds instead of most of a second.
+- **One PostgreSQL connection pool** instead of one per record type (23).
+
+### Fixed
+- **A database that can't be reached no longer looks like an empty garage.** With PostgreSQL down or restarting, Glovebox showed no vehicles and no records, sent you back to the login page, and answered "added" through the API for records it never stored (the phone apps then dropped them from their outbox). It now says the database can't be reached, on the page and with a `503` from the API, and the apps keep what they were sending.
+- **Dates a day off after changing the server's time zone.** Moving a server from UTC to, say, America/Chicago showed every older date a day early. Dates now read as the day that was entered, for records written in UTC or in any zone the database has been in since this version; `GLOVEBOX_PREVIOUS_TIMEZONES` covers a zone from before. Records are still stored exactly as LubeLogger stores them. From #11 (thanks, vegasit).
+- **Costs typed in the phone apps were stored a hundredfold on some servers.** On a server whose language writes decimals with a comma (German, French and many others), 41.07 entered in the app became 4107. The apps now add records through the new API, where a number is a number.
+
+## v0.5.0 — 2026-12-17
+
+Glovebox comes to the phone. An Android app replaces OdoSync, an iPhone app arrives through TestFlight, and both talk to CANary in the car over Bluetooth: CANary's pages on the phone, drives carried home without Wi-Fi, an alert with sound when something turns critical, and trouble codes cleared from the app with the engine off. Around them: a page to hand the mechanic, a mileage log, safety recalls, marked moments on a drive and noticed fill-ups. Pair it with CANary 0.3.0 on the device. Nothing changes for servers with CANary off, apart from signing a phone in.
+
+```
+ghcr.io/au12/glovebox:0.5.0
+```
+
+The Android app is `Glovebox-0.5.0.apk` below; the iPhone app is in TestFlight (the unsigned `.ipa` below is for building your own). See [docs/apps.md](docs/apps.md). Nothing here has been tried in a car yet.
 
 ### Added
 - **Ground work for the phone apps.** A phone signs in with its own token (listed with your API keys, so a lost phone is signed out there), or is linked from **API Keys > Link a phone** with a QR code, which works with OpenID too. New routes give the apps everything to keep offline in one call, the CANary report as data, the guide, and a way to open the web pages already signed in. See [docs/apps.md](docs/apps.md).
+- **Android: CANary in the car over Bluetooth.** Pair a WiCAN Pro running CANary 0.3.0 from Settings; the app shows CANary's pages in the car, carries its drives to Glovebox when it has no Wi-Fi (only to the server the phone is signed in to), and can clear trouble codes with the engine off after a confirmation, noting it in the car's history. See [docs/apps.md](docs/apps.md).
+- **iPhone app.** Garage, what's due, notes and documents offline, quick add with an outbox, the CANary report, and CANary in the car over Bluetooth like on Android. Built and tested in CI; an unsigned IPA goes on the release and a signed build to TestFlight once the Apple secrets are set. See [docs/apps.md](docs/apps.md).
+- **Check a car before buying it.** CANary's pages in both apps have a **Check a car** page: plug a WiCAN Pro (or, on Android, the OBD dongle) into a car you're looking at and see the codes, codes cleared recently, failed self-tests and what's worth asking the seller.
+- **Another car stays out of your records.** When CANary reports a different VIN from its own car's, Glovebox records no odometer or service counters from it and doesn't keep its drives; after a week of only the new car, that car becomes CANary's home.
+- **Mileage log.** **Mileage log** on the CANary report lists every recorded drive in a date range with its start and end odometer and distance; give each a purpose (business, personal, commute, medical, charity), see totals per purpose, print it, or download it as CSV.
+- **Safety recalls.** Cars with CANary get a monthly recall check with NHTSA (United States): listed on the CANary report with a **Check now** button, in both apps' Due lists, and announced with ntfy when a new one appears. Only the first 11 characters of the VIN are sent (maker, model, year, plant; not the serial number).
+- **A page for the mechanic.** **For the mechanic** on a car's CANary report (and in both apps) opens one printable page: the car and its VIN, trouble codes with what they mean, the conditions when they were stored and common causes, what the checks found over four weeks, failed self-tests, the moments you marked, and recent service and repairs.
+- **Mark this moment.** A button in both apps (and on CANary's Live page) puts a marker in the drive being recorded; the drive's charts show it as a dashed line and the drive page lists each moment with its note.
+- **Fill-ups noticed.** When CANary sees the tank fuller than at the end of the last drive, the drive page says so, and the apps offer to add the fuel record with the date and odometer filled in, until one exists.
+- **Critical findings alert once, with sound** on both phones, pushed by CANary over Bluetooth (CANary 0.3.0) or found by the engine on the phone.
+- **Phones pair with CANary on their own.** CANary 0.3.0 sends its Bluetooth pairing code with every check-in; Glovebox keeps it and hands it to the phones of people who can edit that vehicle, so the app finds and pairs with the car's device without anyone typing a code.
 
 ## v0.4.0 — 2026-12-17
 

@@ -23,9 +23,41 @@ namespace CarCareTracker.Models
         public long RawBytes { get; set; }
         /// <summary>Drives whose time of day is unknown because the device had not yet learned the time.</summary>
         public int UndatedTrips { get; set; }
+        /// <summary>The last recall check, if there was one.</summary>
+        public CanaryRecallCheck? Recalls { get; set; }
     }
 
     /// <summary>One drive opened from the raw-data section.</summary>
+    public class CanaryMileageRow
+    {
+        public string TripId { get; set; } = string.Empty;
+        public DateTime When { get; set; }
+        public int Minutes { get; set; }
+        public double? OdoStart { get; set; }
+        public double? OdoEnd { get; set; }
+        public double Distance { get; set; }
+        public string Purpose { get; set; } = string.Empty;
+    }
+
+    public class CanaryMileageViewModel
+    {
+        public static readonly string[] Purposes = { "business", "personal", "commute", "medical", "charity" };
+        public CanaryViewModel Shell { get; set; } = new();
+        public DateTime From { get; set; }
+        public DateTime To { get; set; }
+        public string Unit { get; set; } = "mi";
+        public List<CanaryMileageRow> Rows { get; set; } = new();
+    }
+
+    public class CanaryHandoffViewModel
+    {
+        public CanaryViewModel Shell { get; set; } = new();
+        /// <summary>This week first, then up to three before it.</summary>
+        public List<CanaryWeek> Weeks { get; set; } = new();
+        public List<(DateTime When, string Note, string Trip)> Marks { get; set; } = new();
+        public List<(DateTime Date, int Mileage, string Description, string Kind)> History { get; set; } = new();
+    }
+
     public class CanaryTripViewModel
     {
         public int VehicleId { get; set; }

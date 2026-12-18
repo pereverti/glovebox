@@ -29,10 +29,17 @@ namespace CarCareTracker.Controllers
         private readonly IUserLogic _userLogic;
         private readonly IConfigHelper _config;
         private readonly ILogger<CanaryController> _logger;
+        private readonly IServiceRecordDataAccess _service;
+        private readonly ICollisionRecordDataAccess _repairs;
+        private readonly CanaryRecalls _recalls;
 
         public CanaryController(CanaryStore store, CanaryReportBuilder reports, CanaryCodeBook codeBook, CanaryGuide guide, ICanaryLogic logic,
-            IVehicleDataAccess vehicles, IUserLogic userLogic, IConfigHelper config, ILogger<CanaryController> logger)
+            IVehicleDataAccess vehicles, IUserLogic userLogic, IConfigHelper config, ILogger<CanaryController> logger,
+            IServiceRecordDataAccess service, ICollisionRecordDataAccess repairs, CanaryRecalls recalls)
         {
+            _recalls = recalls;
+            _service = service;
+            _repairs = repairs;
             _store = store;
             _reports = reports;
             _codeBook = codeBook;
@@ -250,6 +257,14 @@ namespace CarCareTracker.Controllers
                 {
                     _logger.LogWarning($"CANary: drive {failed} (kept without analysis)");
                 }
+                /* a drive of another car (CANary plugged into a car being looked at): not this vehicle's */
+                var home = _store.GetDevice(vehicleId)?.HomeVin ?? string.Empty;
+                if (home.Length == 17 && trip.Vin.Length == 17 && !string.Equals(trip.Vin, home, StringComparison.OrdinalIgnoreCase))
+                {
+                    _store.DeleteTrip(vehicleId, trip.Id);
+                    _logger.LogInformation($"CANary: drive {trip.Id} was of another car (VIN {trip.Vin[..11]}…); not kept");
+                    return Reply(new Dictionary<string, object> { ["ok"] = true, ["received"] = result.Received, ["complete"] = true });
+                }
                 _ = Task.Run(() => _logic.TripReceivedAsync(vehicleId, trip));
             }
             return Reply(new Dictionary<string, object> { ["ok"] = true, ["received"] = result.Received, ["complete"] = result.Complete });
@@ -295,8 +310,110 @@ namespace CarCareTracker.Controllers
                 OdometerUnit = _logic.OdometerUnit(vehicleId, User),
                 TripCount = trips.Count,
                 RawBytes = _store.RawBytesOnDisk(vehicleId),
-                UndatedTrips = trips.Count(x => x.Start <= 0)
+                UndatedTrips = trips.Count(x => x.Start <= 0),
+                Recalls = _recalls.Get(vehicleId)
             };
+        }
+
+        /// <summary>
+        /// A one-page report to hand a mechanic: the car, its trouble codes with what they mean and the
+        /// conditions when they were stored, what CANary's checks found over the last four weeks, the car's
+        /// own failed self-tests, the moments the driver marked, and the recent service history. Printable.
+        /// </summary>
+        [TypeFilter(typeof(CollaboratorFilter))]
+        [HttpGet]
+        public IActionResult Handoff(int vehicleId)
+        {
+            var model = new CanaryHandoffViewModel { Shell = Shell(vehicleId) };
+            var start = DateTime.Today.AddDays(-28);
+            var week = _reports.Build(vehicleId);
+            model.Weeks.Add(week);
+            for (int i = 0; i < 3 && week.Previous is { } prev; i++)
+            {
+                week = _reports.Build(vehicleId, prev);
+                model.Weeks.Add(week);
+            }
+            var clock = model.Shell.Clock;
+            model.Marks = _store.TripsSnapshot(vehicleId).Where(t => t.Start > 0 && t.Marks.Count > 0 && clock.Local(t.Start) >= start)
+                .OrderByDescending(t => t.Start).SelectMany(t => t.Marks.Select(m => (When: clock.Local(t.Start).AddSeconds(m.T), m.Note, Trip: t.Id))).Take(20).ToList();
+            model.History = _service.GetServiceRecordsByVehicleId(vehicleId).Select(r => (r.Date, r.Mileage, r.Description, Kind: "Service"))
+                .Concat(_repairs.GetCollisionRecordsByVehicleId(vehicleId).Select(r => (r.Date, r.Mileage, r.Description, Kind: "Repair")))
+                .OrderByDescending(r => r.Date).Take(12).ToList();
+            return View("Handoff", model);
+        }
+
+        /// <summary>
+        /// The mileage log: every recorded drive in a range with its start and end odometer, distance and a
+        /// purpose (business, personal, commute, medical, charity), for taxes and reimbursements. Printable,
+        /// and as CSV. Purposes are kept in data/canary (purposes.json), not the database.
+        /// </summary>
+        [TypeFilter(typeof(CollaboratorFilter))]
+        [HttpGet]
+        public IActionResult MileageLog(int vehicleId, string? from = null, string? to = null, string? format = null)
+        {
+            var clock = _reports.ClockFor(vehicleId);
+            DateTime Parse(string? s, DateTime fallback) => DateTime.TryParseExact(s, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d) && d.Year is >= 2000 and <= 2200 ? d : fallback;
+            var end = Parse(to, clock.Now.Date);
+            var start = Parse(from, new DateTime(end.Year, 1, 1));
+            var purposes = _store.ReadState<Dictionary<string, string>>(vehicleId, "purposes.json") ?? new();
+            var unit = _logic.OdometerUnit(vehicleId, User);
+            double Conv(double km) => unit == "km" ? km : km / 1.609344;
+            var rows = _store.TripsSnapshot(vehicleId).Where(t => t.Start > 0)
+                .Select(t => (Trip: t, When: clock.Local(t.Start)))
+                .Where(x => x.When.Date >= start && x.When.Date <= end)
+                .OrderBy(x => x.When)
+                .Select(x => new CanaryMileageRow
+                {
+                    TripId = x.Trip.Id,
+                    When = x.When,
+                    Minutes = (int)Math.Round(x.Trip.DurationS / 60),
+                    OdoStart = x.Trip.OdoStartKm is > 0 ? Math.Round(Conv(x.Trip.OdoStartKm.Value)) : null,
+                    OdoEnd = x.Trip.OdoEndKm is > 0 ? Math.Round(Conv(x.Trip.OdoEndKm.Value)) : null,
+                    Distance = Math.Round(Conv(x.Trip.DistanceKm), 1),
+                    Purpose = purposes.GetValueOrDefault(x.Trip.Id, "")
+                }).ToList();
+            var model = new CanaryMileageViewModel { Shell = Shell(vehicleId), From = start, To = end, Rows = rows, Unit = unit };
+            if (format == "csv")
+            {
+                var sb = new System.Text.StringBuilder("Date,Start,Minutes,Odometer start,Odometer end,Distance (" + unit + "),Purpose\n");
+                foreach (var r in rows)
+                {
+                    sb.Append(CultureInfo.InvariantCulture, $"{r.When:yyyy-MM-dd},{r.When:HH:mm},{r.Minutes},{r.OdoStart},{r.OdoEnd},{r.Distance},{r.Purpose}\n");
+                }
+                return File(System.Text.Encoding.UTF8.GetBytes(sb.ToString()), "text/csv", $"mileage-{vehicleId}-{start:yyyyMMdd}-{end:yyyyMMdd}.csv");
+            }
+            return View("MileageLog", model);
+        }
+
+        /// <summary>Sets a drive's purpose in the mileage log.</summary>
+        [TypeFilter(typeof(CollaboratorFilter), Arguments = new object[] { false, true, HouseholdPermission.Edit })]
+        [HttpPost]
+        public IActionResult SetPurpose(int vehicleId, string tripId, string? purpose)
+        {
+            purpose = purpose?.Trim().ToLowerInvariant() ?? "";
+            if (!CanaryMileageViewModel.Purposes.Contains(purpose) && purpose.Length > 0)
+            {
+                return Reply(new Dictionary<string, object> { ["ok"] = false, ["error"] = "Unknown purpose" }, 400);
+            }
+            if (_store.GetTrip(vehicleId, tripId) == null)
+            {
+                return Reply(new Dictionary<string, object> { ["ok"] = false, ["error"] = "No such drive" }, 404);
+            }
+            var purposes = _store.ReadState<Dictionary<string, string>>(vehicleId, "purposes.json") ?? new();
+            if (purpose.Length == 0) purposes.Remove(tripId); else purposes[tripId] = purpose;
+            _store.WriteState(vehicleId, "purposes.json", purposes);
+            return Reply(new Dictionary<string, object> { ["ok"] = true });
+        }
+
+        /// <summary>Looks the car's safety recalls up now (NHTSA). The report reloads to show them.</summary>
+        [TypeFilter(typeof(CollaboratorFilter))]
+        [HttpPost]
+        public async Task<IActionResult> CheckRecalls(int vehicleId)
+        {
+            var v = _vehicles.GetVehicleById(vehicleId);
+            var check = await _recalls.CheckAsync(vehicleId, v.Year, v.Make, v.Model, _store.GetDevice(vehicleId)?.Vin);
+            _recalls.TakeNew(vehicleId); /* seen here: no ntfy alert for these later */
+            return Reply(new Dictionary<string, object> { ["ok"] = check.Error == null, ["error"] = check.Error ?? "", ["count"] = check.Recalls.Count });
         }
 
         /// <summary>The settings dialog for a vehicle.</summary>
@@ -383,6 +500,7 @@ namespace CarCareTracker.Controllers
             {
                 ["ok"] = true,
                 ["duration"] = duration,
+                ["marks"] = (trip?.Marks ?? new()).Select(m => new Dictionary<string, object> { ["t"] = m.T, ["note"] = m.Note }),
                 ["series"] = series.Select(s =>
                 {
                     int dec = profile?.Signals.FirstOrDefault(x => x.Id == s.Id)?.Dec ?? 1;
