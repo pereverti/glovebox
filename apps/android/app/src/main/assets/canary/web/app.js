@@ -446,7 +446,7 @@ const Health = {
       return;
     }
     const el = $('#hBody');
-    if (el) setHTML(el, this.render(S.st, f, d, db) + this.extras(t));
+    if (el) setHTML(el, this.render(S.st, f, d, db) + this.extras(t) + '<p class="footnote"><a href="#/usedcar">Checking a car before buying it?</a> CANary can look it over.</p>');
   },
   render(st, f, d, db) {
     const mons = f.monitors;
@@ -612,6 +612,7 @@ const Live = {
     guideDb();
     view.innerHTML = `<h1 class="page-title">Live data</h1>
       <p class="page-sub" id="lvSub"></p>
+      <div class="actions" id="lvMark" hidden><button class="btn small" type="button" data-act="mark">Mark this moment</button><span class="muted" id="lvMarkSaid"></span></div>
       <div class="toolbar"><input class="field" id="lvFind" type="search" placeholder="Find a reading" aria-label="Find a reading" value="${esc(this.filter)}">
         <label class="check"><input type="checkbox" id="lvAll"${this.all ? ' checked' : ''}>Include readings this car does not report</label></div>
       <div id="lvBody"></div>`;
@@ -635,6 +636,7 @@ const Live = {
       ? `Reading ${st.signals_live} values from the car, the fastest several times a second.${st.learning ? ` Still working out what this car answers (${st.learning} requests left to try).` : ''}`
       : 'The car is off, so nothing is being read. Values appear when the ignition is switched on.';
     $('#lvSub').textContent = sub;
+    $('#lvMark').hidden = !S.st.trip.active;
 
     const q = this.filter;
     const list = d.signals.filter(s => (this.all || s.available) && (!q || s.name.toLowerCase().includes(q) || s.id.includes(q)));
@@ -700,7 +702,7 @@ const Codes = {
     this.tick();
   },
   async tick() {
-    if (!S.st) return;
+    if (!S.st || (this.hold && Date.now() < this.hold)) return; /* a question or a result about clearing is showing */
     let d, db;
     try {
       [d, db] = await Promise.all([api('/api/dtcs'), dtcDb(), guideDb()]);
@@ -742,7 +744,94 @@ const Codes = {
       html += `<div class="sheet empty" style="margin-top:14px"><h3>No trouble codes</h3>None of the ${mods} control ${plural(mods, 'unit')} CANary asked has a fault stored.</div>`;
     }
     if (d.read_at) html += `<p class="footnote">Asked: ${d.modules.map(esc).join(', ')}.</p>`;
-    html += '<p class="footnote">CANary only reads. It never clears codes, because clearing them also erases what a mechanic needs to find the cause.</p>';
+    const clearable = d.codes.filter(c => c.kind !== 'permanent');
+    if (window.CANARY_APP && clearable.length) {
+      html += `<div class="section clear-codes"><h2>Clear codes</h2>
+        <p>Only after the fault is fixed. Clearing erases what a mechanic needs to find the cause, turns the check engine light off until the fault comes back, and resets the car's emissions readiness, so it fails an inspection for the next few days of driving. Permanent codes stay until the car has re-tested itself.</p>
+        <p class="muted">Switch the ignition on with the engine off. Glovebox notes it in the car's history.</p>
+        <div class="actions" id="cdClear"><button class="btn small" type="button" data-act="codes-clear">Clear ${clearable.length} ${plural(clearable.length, 'code')}…</button></div></div>`;
+    } else {
+      html += `<p class="footnote">${window.CANARY_APP ? 'Codes can be cleared here once the car has stored one.' : 'CANary only reads. Codes can only be cleared from the Glovebox phone app, with the engine off, because clearing them also erases what a mechanic needs to find the cause.'}</p>`;
+    }
+    setHTML(el, html);
+  },
+  async clear(step) {
+    const box = $('#cdClear');
+    if (!box) return;
+    this.hold = Date.now() + (step === 'ask' ? 60000 : 20000);
+    if (step === 'ask') {
+      box.innerHTML = `<div class="out">Clear the codes now? This can't be undone. <span class="actions" style="display:inline-flex;margin-left:8px"><button class="btn small danger" type="button" data-act="codes-clear-yes">Clear them</button><button class="btn small" type="button" data-act="codes-clear-no">Keep them</button></span></div>`;
+      return;
+    }
+    box.innerHTML = '<div class="out">Clearing…</div>';
+    try {
+      const r = await api('/api/codes/clear', { body: { confirm: 'clear' }, timeout: 15000 });
+      const n = (r.cleared || []).length;
+      box.innerHTML = `<div class="out">Cleared${n ? ` ${r.cleared.map(esc).join(', ')}` : ''}. CANary reads the codes again to show what is left.</div>`;
+    } catch (e) {
+      box.innerHTML = `<div class="out">${esc(e.message || 'It did not work.')}</div>`;
+    }
+  },
+};
+
+/* ───────── Checking a car before buying it ───────── */
+
+const UsedCar = {
+  every: 5000,
+  enter() {
+    view.innerHTML = `<h1 class="page-title">Check a car</h1>
+      <p class="page-sub">Plug CANary into a car you are thinking of buying and switch the ignition on (engine running is better). This page gathers what the car says about itself and points out what is worth asking about. It only reads.</p>
+      <div id="ucBody"></div>`;
+    this.tick();
+  },
+  async tick() {
+    if (!S.st) return;
+    let sig, d, t;
+    try {
+      [sig, d, t] = await Promise.all([api('/api/signals'), api('/api/dtcs'), api('/api/selftests').catch(() => null)]);
+    } catch (e) {
+      return;
+    }
+    const el = $('#ucBody');
+    if (!el) return;
+    const by = Object.fromEntries(sig.signals.map(s => [s.id, s]));
+    const num = id => (by[id] && by[id].v != null && isFinite(by[id].v) ? by[id].v : null);
+    const show = id => by[id] && num(id) != null ? val(num(id), by[id].unit, by[id].dec) : null;
+    const st = S.st, vs = st.vehicle.state;
+    const flags = [], fine = [];
+    if (vs !== 'running' && vs !== 'ignition_on') flags.push(['nodata', 'The car is off', 'Switch the ignition on. With the engine running, more is read.']);
+    const perm = d.codes.filter(c => c.kind === 'permanent'), stored = d.codes.filter(c => c.kind === 'stored'), pend = d.codes.filter(c => c.kind === 'pending');
+    if (d.mil) flags.push(['warning', 'The check engine light is on', 'The engine computer has confirmed a fault. Ask what it is and whether it was looked at.']);
+    if (num('mil_dist') > 0) flags.push(['advisory', `Driven ${show('mil_dist')} with the check engine light on`, 'Since the light last came on.']);
+    if (perm.length) flags.push(['warning', `${perm.length} permanent ${plural(perm.length, 'code')}: ${perm.map(c => c.code).join(', ')}`, 'A permanent code stays after codes are cleared, until the car has re-tested itself and passed. Clearing codes does not hide it.']);
+    if (stored.length) flags.push(['warning', `${stored.length} stored ${plural(stored.length, 'code')}: ${stored.map(c => c.code).join(', ')}`, 'See Trouble codes for what each one means.']);
+    if (pend.length) flags.push(['advisory', `${pend.length} pending ${plural(pend.length, 'code')}: ${pend.map(c => c.code).join(', ')}`, 'Seen once; it becomes a stored code if it happens again.']);
+    const clr = num('clr_dist'), warm = num('warmups');
+    if (clr != null && (clr < 160 || (warm != null && warm < 10))) {
+      flags.push(['warning', `Codes were cleared recently: ${show('clr_dist')} ago${warm != null ? `, ${warm} warm-ups` : ''}`,
+        'Clearing codes (or disconnecting the battery) turns the light off and restarts the car\'s self-tests, so a fault can be present without a code for a while. Ask why they were cleared; an inspection station would see the self-tests as not ready.']);
+    } else if (clr != null) {
+      fine.push(`Codes last cleared ${show('clr_dist')} ago${warm != null ? ` (${warm} warm-ups)` : ''}: long enough for the self-tests to have run.`);
+    }
+    if (t && t.tests && t.tests.length) {
+      const failed = t.tests.filter(x => !x.passed);
+      if (failed.length) flags.push(['warning', `${failed.length} of the car's own self-tests failed`, failed.map(x => x.name).join(', ')]);
+      else fine.push(`All ${t.tests.length} of the car's own self-tests passed.`);
+    }
+    const rest = t && t.battery ? t.battery.rest_v : null;
+    if (rest != null && isFinite(rest) && rest < 12.3) flags.push(['advisory', `Battery at rest ${num(rest, 2)} V`, 'A healthy battery rests at 12.5 V or more.']);
+    if (!d.codes.length && d.read_at) fine.push(`No trouble codes in the ${d.modules.length} control ${plural(d.modules.length, 'unit')} CANary asked.`);
+    if (!d.mil && d.read_at) fine.push('The check engine light is off.');
+    const odo = st.odometer_km != null ? dist(st.odometer_km) : null;
+    let html = `<div class="sheet"><dl class="kv">
+      <dt>VIN</dt><dd>${st.vehicle.vin ? esc(st.vehicle.vin) : 'Not read (some cars only give it with the ignition on)'}</dd>
+      <dt>Odometer</dt><dd>${odo ? esc(odo) + ' <span class="muted">from the instrument cluster; compare it with the dash and the service records</span>' : 'Not read yet'}</dd>
+      <dt>Battery</dt><dd>${st.battery_v != null ? num(st.battery_v, 2) + ' V' : 'Not measured'}</dd></dl></div>`;
+    html += `<h2 class="group-title">${flags.filter(f => f[0] !== 'nodata').length ? 'Worth asking about' : 'Nothing that stands out'}</h2><div class="sheet">` +
+      (flags.length ? flags.map(f => `<article class="finding open">${lamp(f[0])}<h3>${esc(f[1])}</h3><p class="say">${esc(f[2])}</p></article>`).join('')
+        : '<div class="sheet empty"><h3>No red flags</h3>Nothing CANary can read suggests a hidden problem. A test drive and an inspection still matter.</div>') + '</div>';
+    if (fine.length) html += `<h2 class="group-title">Looks fine</h2><div class="sheet"><ul class="causes">${fine.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>`;
+    html += '<p class="footnote">Mileage tampering can\'t always be seen from the OBD port. A car that was clear of codes days ago tells you less than one driven for months since.</p>';
     setHTML(el, html);
   },
 };
@@ -775,9 +864,11 @@ const Trips = {
     if (!el) return;
     const st = S.st;
     $('#trSub').textContent = !st.storage.present
-      ? 'No SD card found. Drives are still checked, but nothing is recorded until a card is inserted.'
+      ? 'No storage found. Drives are still checked, but nothing is recorded.'
       : !st.storage.logging ? 'Recording is switched off in the device settings.'
-        : `Every drive is recorded to the SD card. Raw data is removed ${d.retention_days} ${plural(d.retention_days, 'day')} after Glovebox has received it; the summary stays.`;
+        : st.storage.kind === 'internal'
+          ? 'No SD card, so drives are kept in CANary\'s own storage, which holds a few hours of driving. Raw data is removed as soon as Glovebox has received it; the summary stays.'
+          : `Every drive is recorded to the SD card. Raw data is removed ${d.retention_days} ${plural(d.retention_days, 'day')} after Glovebox has received it; the summary stays.`;
     let html = '';
     if (st.trip.active) {
       html += `<div class="sheet"><a class="trip" href="#/trips/${encodeURIComponent(st.trip.id)}">${`<span class="lamp rec" role="img" aria-label="Recording"><i></i></span>`}
@@ -1067,7 +1158,7 @@ const Device = {
       return;
     }
     if (page !== Device) return;
-    const topics = [['wifi', 'Wi-Fi'], ['glovebox', 'Glovebox'], ['vehicle', 'Vehicle'], ['power', 'Power'], ['storage', 'Storage'], ['system', 'System'], ['activity', 'Activity']];
+    const topics = [['wifi', 'Wi-Fi'], ['glovebox', 'Glovebox'], ['phone', 'Phone app'], ['vehicle', 'Vehicle'], ['power', 'Power'], ['storage', 'Storage'], ['system', 'System'], ['activity', 'Activity']];
     view.innerHTML = `<h1 class="page-title">Device</h1>
       <nav class="jump" aria-label="Settings">${topics.map(t => `<button data-jump="${t[0]}">${t[1]}</button>`).join('')}</nav>
       ${topics.map(t => `<h2 class="group-title" id="dv-${t[0]}-title">${t[1]}</h2><div class="sheet" id="dv-${t[0]}"></div>`).join('')}
@@ -1081,7 +1172,16 @@ const Device = {
     const el = $(`#dv-${name}`);
     if (el) el.innerHTML = this[name]();
     if (name === 'activity') this.tick();
+    if (name === 'phone') this.loadLink();
     this.live(S.st);
+  },
+  async loadLink() {
+    try {
+      const d = await api('/api/link');
+      const el = $('#dvLink');
+      if (el) setHTML(el, `<p class="pair-code" aria-label="Pairing code">${esc(d.code.slice(0, 3))} ${esc(d.code.slice(3))}</p>
+        <p class="footnote">${d.phones ? `${d.phones} phone${d.phones === 1 ? '' : 's'} paired.` : 'No phone paired yet.'}</p>`);
+    } catch (e) { /* older firmware */ }
   },
   onStatus(st) { this.live(st); },
   async tick() {
@@ -1124,8 +1224,9 @@ const Device = {
     set('dvPowerState', `${lamp(p.can_sleep ? 'nodata' : 'ok')}<div><b>${p.can_sleep ? 'Going to sleep' : 'Awake'}</b><span>${esc(WHY_AWAKE[p.why] || p.why)}. Battery ${st.battery_v != null ? num(st.battery_v, 2) + ' V' : 'not measured'}.</span></div>`);
     const sd = st.storage;
     const used = sd.total - sd.free;
+    const internal = sd.kind === 'internal';
     set('dvCard', sd.present
-      ? `<div class="state">${lamp('ok')}<div><b>${bytes(sd.total)} card, ${bytes(sd.free)} free</b><span>${st.trip.count} ${plural(st.trip.count, 'drive')} on the card${st.trip.active ? ', one being recorded now' : ''}.</span></div></div>
+      ? `<div class="state">${lamp(internal ? 'advisory' : 'ok')}<div><b>${internal ? `No SD card: ${bytes(sd.free)} free in CANary's own storage` : `${bytes(sd.total)} card, ${bytes(sd.free)} free`}</b><span>${st.trip.count} ${plural(st.trip.count, 'drive')} kept${st.trip.active ? ', one being recorded now' : ''}.${internal ? ' Enough for a few hours of driving until Glovebox has them. For longer trips away from Wi-Fi and the phone, insert a FAT32 card and restart CANary.' : ''}</span></div></div>
          <div class="meter" role="img" aria-label="${Math.round(100 * used / Math.max(sd.total, 1))}% used"><i style="width:${Math.max(1, Math.round(100 * used / Math.max(sd.total, 1)))}%"></i></div>`
       : `<div class="state">${lamp('warning')}<div><b>No SD card found</b><span>Insert a card formatted as FAT32, or insert any card and format it here. Without one, drives are checked but not recorded.</span></div></div>`);
     set('dvClock', `${st.device.time_set ? esc(new Date(st.device.time * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })) : 'Not set yet. It is set from Glovebox or this browser.'}`);
@@ -1152,6 +1253,12 @@ const Device = {
         <label>When to run it<select class="field" name="ap_mode"><option value="0"${w.ap_mode ? '' : ' selected'}>Only when no known network is in range</option><option value="1"${w.ap_mode ? ' selected' : ''}>Always</option></select></label>
         <div class="actions"><button class="btn primary">Save</button><button class="btn" type="button" data-act="ap-on">Turn it on for 15 minutes</button></div>
       </form></div>`;
+  },
+
+  phone() {
+    return `<div class="section"><p style="margin-top:0">The Glovebox app on your phone connects to CANary over Bluetooth in the car: it shows live readings and codes, and carries the drives to Glovebox when CANary has no Wi-Fi. A phone signed in to Glovebox pairs by itself once CANary has checked in at home; otherwise enter this code in the app.</p>
+      <div id="dvLink"></div>
+      <div class="actions"><button class="btn small" type="button" data-act="link-new">New code, and forget paired phones</button></div></div>`;
   },
 
   glovebox() {
@@ -1204,9 +1311,9 @@ const Device = {
     const l = S.cfg.log;
     return `<div class="section"><div id="dvCard"></div>
       <form class="form" data-form="storage">
-        <label class="check"><input type="checkbox" name="enabled"${l.enabled ? ' checked' : ''}>Record every drive to the SD card</label>
+        <label class="check"><input type="checkbox" name="enabled"${l.enabled ? ' checked' : ''}>Record every drive</label>
         <label>Keep raw data after upload<input class="field" name="retention_days" type="number" min="1" max="365" value="${l.retention_days}"><small>Days. After that only the summary of each drive stays on the card; Glovebox keeps the full recording.</small></label>
-        <div class="actions"><button class="btn primary">Save</button><button class="btn danger" type="button" data-act="format">Erase the card</button></div>
+        <div class="actions"><button class="btn primary">Save</button><button class="btn danger" type="button" data-act="format">${S.st && S.st.storage.kind === 'internal' ? 'Erase the storage' : 'Erase the card'}</button></div>
         <div id="dvFormat"></div>
       </form></div>`;
   },
@@ -1414,7 +1521,7 @@ view.addEventListener('click', async e => {
     } else if (act === 'password-clear') {
       if (await saveConfig({ ui_password: '' }, 'Password removed')) Device.draw('system');
     } else if (act === 'format') {
-      $('#dvFormat').innerHTML = `<div class="out">This erases every recorded drive on the card, uploaded or not. <span class="actions" style="display:inline-flex;margin-left:8px"><button class="btn small danger" type="button" data-act="format-yes">Erase everything</button><button class="btn small" type="button" data-act="format-no">Keep it</button></span></div>`;
+      $('#dvFormat').innerHTML = `<div class="out">This erases every recorded drive kept on CANary, uploaded or not. <span class="actions" style="display:inline-flex;margin-left:8px"><button class="btn small danger" type="button" data-act="format-yes">Erase everything</button><button class="btn small" type="button" data-act="format-no">Keep it</button></span></div>`;
     } else if (act === 'format-no') {
       $('#dvFormat').innerHTML = '';
     } else if (act === 'format-yes') {
@@ -1426,6 +1533,26 @@ view.addEventListener('click', async e => {
       const word = { yes: 'Yes', no: 'No', unknown: 'Not tried yet' };
       $('#dvSupport').innerHTML = `<table class="grid"><thead><tr><th>Control unit</th><th>Request</th><th>Answered</th><th>Used for</th><th>Good</th><th>Failed</th></tr></thead><tbody>${d.requests.map(r => `<tr><td>${esc(r.ecu)}</td><td>${esc(r.service)} ${esc(r.code)}</td><td>${word[r.supported] || esc(r.supported)}</td><td>${r.signals.map(esc).join(', ')}</td><td>${r.ok}</td><td>${r.errors}</td></tr>`).join('')}</tbody></table>`;
       b.textContent = 'Refresh the table';
+    } else if (act === 'mark') {
+      /* something happened: the drive's charts in Glovebox show where */
+      try {
+        const r = await api('/api/mark', { body: {} });
+        $('#lvMarkSaid').textContent = ` Marked, ${dur(r.at_s)} into the drive.`;
+      } catch (e) {
+        $('#lvMarkSaid').textContent = ` ${e.message}`;
+      }
+    } else if (act === 'codes-clear') {
+      Codes.clear('ask');
+    } else if (act === 'codes-clear-yes') {
+      Codes.clear('go');
+    } else if (act === 'codes-clear-no') {
+      Codes.hold = 0;
+      Codes.tick();
+    } else if (act === 'link-new') {
+      if (!confirm('Make a new pairing code? Every paired phone has to pair again.')) return;
+      await api('/api/link/new-code', { method: 'POST' });
+      Device.loadLink();
+      toast('New code made');
     } else if (act === 'sysinfo') {
       const d = await api('/api/system');
       const rows = [['Build', d.build], ['Framework', d.idf], ['Started by', d.reset_reason], ['Running from', d.partition], ['Free memory', `${bytes(d.heap_free)} (lowest ${bytes(d.heap_min)})`],
@@ -1440,7 +1567,7 @@ view.addEventListener('click', async e => {
 
 /* ───────── router ───────── */
 
-const PAGES = { health: Health, live: Live, codes: Codes, trips: Trips, device: Device };
+const PAGES = { health: Health, live: Live, codes: Codes, trips: Trips, device: Device, usedcar: UsedCar };
 let page = null, pageTimer = null;
 
 function route() {

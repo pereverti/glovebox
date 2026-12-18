@@ -224,6 +224,7 @@ static void trip_begin_locked(cn_engine *e)
         snprintf(t->id, sizeof(t->id), "nt-%08x", (unsigned)rnd);
     }
     t->odo_start_km = e->last_odo_km;
+    t->fuel_now = NAN;
     if (p) {
         cn_monitors_reset(p);
         for (int i = 0; i < p->nsignals; i++) {
@@ -288,6 +289,31 @@ void cn_trip_sample(cn_engine *e, int sig, double value, int64_t now_ms)
     tunlock(e);
 }
 
+double cn_trip_mark(cn_engine *e, const char *note)
+{
+    cn_trip *t = &e->trip;
+    tlock(e);
+    double at = -1;
+    if (t->active) {
+        at = (e->pf.mono_ms(e->pf.ctx) - t->start_mono) / 1000.0;
+        cn_buf b;
+        cn_buf_init(&b);
+        cn_jw w;
+        cn_jw_init(&w, &b);
+        cn_jw_obj(&w);
+        cn_jw_kint(&w, "n", ++t->marks);
+        cn_jw_kstr(&w, "note", note ? note : "");
+        cn_jw_knum(&w, "odo_km", e->last_odo_km, 1);
+        cn_jw_end_obj(&w);
+        char *json = cn_buf_take(&b);
+        if (json) cn_trip_event(e, "mark", json);
+        free(json);
+        cn_log(e, 'i', "Moment marked %.0f s into the drive", at);
+    }
+    tunlock(e);
+    return at;
+}
+
 void cn_trip_event(cn_engine *e, const char *kind, const char *json)
 {
     cn_trip *t = &e->trip;
@@ -328,6 +354,12 @@ static void trip_end_locked(cn_engine *e, const char *reason)
     ti.distance_km = t->distance_km;
     ti.odo_start_km = t->odo_start_km;
     ti.odo_end_km = e->last_odo_km;
+    if (!isnan(t->fuel_now)) { /* for the next drive's fill-up check */
+        e->fuel_last = t->fuel_now;
+        char fl[16];
+        snprintf(fl, sizeof(fl), "%.1f", t->fuel_now);
+        if (e->pf.kv_save) e->pf.kv_save(e->pf.ctx, "fuel_last", fl);
+    }
     ti.max_speed = t->max_speed;
     ti.fuel_l = t->fuel_l;
     ti.samples = t->samples;
@@ -578,16 +610,19 @@ int cn_trip_mark_uploaded(cn_engine *e, const char *trip_id, uint64_t bytes, boo
 }
 
 /* Raw logs are removed once the server has had them for retention_days.
- * If the card is nearly full, the oldest raw logs go first, uploaded ones before the rest. */
+ * If the card is nearly full, the oldest raw logs go first, uploaded ones before the rest.
+ * In the device's own small storage (no card), uploaded raw logs go at once and a quarter is kept free. */
 void cn_trips_retention(cn_engine *e)
 {
     tlock(e);
+    bool internal = e->pf.storage_kind && !strcmp(e->pf.storage_kind(e->pf.ctx), "internal");
+    int64_t keep_s = internal ? 0 : (int64_t)e->cfg.retention_days * 86400;
     int64_t wall = e->pf.wall_s(e->pf.ctx);
     int removed = 0;
     for (int i = 0; i < e->ntrips && wall > 0; i++) {
         cn_trip_info *ti = &e->trips[i];
         if (ti->raw_deleted || ti->uploaded_at <= 1) continue;
-        if (wall - ti->uploaded_at < (int64_t)e->cfg.retention_days * 86400) continue;
+        if (wall - ti->uploaded_at < keep_s) continue;
         char *path = cn_trip_path(e, ti->id, "cnl");
         if (path) {
             remove(path);
@@ -599,8 +634,9 @@ void cn_trips_retention(cn_engine *e)
     }
     uint64_t total = 0, freeb = 0;
     if (e->pf.storage_info && e->pf.storage_info(e->pf.ctx, &total, &freeb) == 0 && total > 0) {
-        for (int pass = 0; pass < 2 && freeb < total / 20; pass++) {
-            for (int i = e->ntrips - 1; i >= 0 && freeb < total / 20; i--) {
+        uint64_t want = internal ? total / 4 : total / 20;
+        for (int pass = 0; pass < 2 && freeb < want; pass++) {
+            for (int i = e->ntrips - 1; i >= 0 && freeb < want; i--) {
                 cn_trip_info *ti = &e->trips[i];
                 if (ti->raw_deleted || (pass == 0 && !ti->uploaded_at)) continue;
                 if (e->trip.active && !strcmp(ti->id, e->trip.id)) continue;
@@ -614,7 +650,7 @@ void cn_trips_retention(cn_engine *e)
                 patch_sidecar(e, ti);
                 freeb += ti->bytes;
                 removed++;
-                if (pass == 1) cn_log(e, 'w', "SD card full: removed trip %s before it was uploaded", ti->id);
+                if (pass == 1) cn_log(e, 'w', "Storage full: removed trip %s before it was uploaded", ti->id);
             }
         }
     }

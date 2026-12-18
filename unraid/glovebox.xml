@@ -1,29 +1,37 @@
 <?xml version="1.0"?>
 <Container version="2">
   <Name>Glovebox</Name>
-  <Repository>ghcr.io/au12/glovebox:latest</Repository>
-  <Registry>https://github.com/au12/glovebox/pkgs/container/glovebox</Registry>
+  <Repository>ghcr.io/pereverti/glovebox:latest</Repository>
+  <Registry>https://github.com/pereverti/glovebox/pkgs/container/glovebox</Registry>
   <Network>bridge</Network>
   <Shell>bash</Shell>
   <Privileged>false</Privileged>
   <ExtraParams>--security-opt=no-new-privileges:true</ExtraParams>
-  <Support>https://github.com/au12/glovebox/issues</Support>
-  <Project>https://github.com/au12/glovebox</Project>
-  <ReadMe>https://raw.githubusercontent.com/au12/glovebox/main/README.md</ReadMe>
-  <Overview>Self-hosted vehicle maintenance tracker built around what's due next. Glovebox is a redesigned fork of LubeLogger with a phone-friendly interface: a garage view that flags overdue and upcoming service, a per-vehicle overview with progress through each service interval, rendered markdown notes, an in-app viewer for photos and PDFs, and ntfy push notifications for reminders with an adjustable heads-up before things are due. Cost tracking can be hidden entirely. An optional CANary section (off until you switch it on in Settings) adds engine-health checks, trouble codes and a weekly report from a CANary device in the car.[br][br]Glovebox reads and writes the same data as LubeLogger. To switch an existing LubeLogger container, keep its path mappings and change only the Repository to ghcr.io/au12/glovebox:latest.</Overview>
+  <Support>https://github.com/pereverti/glovebox/issues</Support>
+  <Project>https://github.com/pereverti/glovebox</Project>
+  <ReadMe>https://raw.githubusercontent.com/pereverti/glovebox/main/README.md</ReadMe>
+  <Overview>Self-hosted vehicle maintenance tracker built around what's due next. Glovebox is a redesigned fork of LubeLogger with a phone-friendly interface: a garage view that flags overdue and upcoming service, a per-vehicle overview with progress through each service interval, rendered markdown notes, an in-app viewer for photos and PDFs, and ntfy push notifications for reminders with an adjustable heads-up before things are due. Cost tracking can be hidden entirely. An optional CANary section (off until you switch it on in Settings) adds engine-health checks, trouble codes and a weekly report from a CANary device in the car.[br][br]Glovebox reads and writes the same data as LubeLogger. To switch an existing LubeLogger container, keep its path mappings and change only the Repository to ghcr.io/pereverti/glovebox:latest.</Overview>
   <Category>Productivity: Tools:Utilities</Category>
   <ExtraSearchTerms>lubelogger vehicle car maintenance service reminders fuel mileage garage ntfy obd canary</ExtraSearchTerms>
   <WebUI>http://[IP]:[PORT:8080]/</WebUI>
-  <TemplateURL>https://raw.githubusercontent.com/au12/glovebox/main/unraid/glovebox.xml</TemplateURL>
-  <Icon>https://raw.githubusercontent.com/au12/glovebox/main/icon.png</Icon>
+  <TemplateURL>https://raw.githubusercontent.com/pereverti/glovebox/main/unraid/glovebox.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/pereverti/glovebox/main/icon.png</Icon>
   <License>MIT</License>
-  <Screenshot>https://raw.githubusercontent.com/au12/glovebox/main/docs/screenshots/desktop-garage-dark.png</Screenshot>
-  <Screenshot>https://raw.githubusercontent.com/au12/glovebox/main/docs/screenshots/desktop-overview-light.png</Screenshot>
-  <Screenshot>https://raw.githubusercontent.com/au12/glovebox/main/docs/screenshots/mobile-overview-dark.png</Screenshot>
-  <Screenshot>https://raw.githubusercontent.com/au12/glovebox/main/docs/screenshots/mobile-note-light.png</Screenshot>
-  <Screenshot>https://raw.githubusercontent.com/au12/glovebox/main/docs/screenshots/report-summary.png</Screenshot>
-  <Date>2026-12-17</Date>
+  <Screenshot>https://raw.githubusercontent.com/pereverti/glovebox/main/docs/screenshots/desktop-garage-dark.png</Screenshot>
+  <Screenshot>https://raw.githubusercontent.com/pereverti/glovebox/main/docs/screenshots/desktop-overview-light.png</Screenshot>
+  <Screenshot>https://raw.githubusercontent.com/pereverti/glovebox/main/docs/screenshots/mobile-overview-dark.png</Screenshot>
+  <Screenshot>https://raw.githubusercontent.com/pereverti/glovebox/main/docs/screenshots/mobile-note-light.png</Screenshot>
+  <Screenshot>https://raw.githubusercontent.com/pereverti/glovebox/main/docs/screenshots/report-summary.png</Screenshot>
+  <Date>2026-12-18</Date>
   <Changes>
+### 0.6.0 (2026-12-18)
+- A database that can't be reached is reported as that, not shown as an empty garage; dates stay put after a time zone change
+- The full typed API under /api/app; the phone apps add records through it (fixes costs stored a hundredfold on comma-decimal servers)
+- Faster with many vehicles, one PostgreSQL pool, a quicker fuel form on phones. Fixes and ideas from @vegasit
+### 0.5.0 (2026-12-17)
+- Android and iPhone apps: garage, what's due and documents offline, quick add, CANary in the car over Bluetooth
+- CANary: clear codes from the app, critical alerts, mark this moment, fill-ups, Check a car
+- A page for the mechanic, a mileage log with CSV, monthly safety recalls (NHTSA)
 ### 0.4.0 (2026-12-17)
 - CANary: what every finding and reading means, the car's own self-tests, freeze frames, battery health
 - Optional service reminders that follow the car's own countdown

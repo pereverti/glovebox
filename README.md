@@ -41,6 +41,9 @@ Glovebox runs on the same code base and reads and writes exactly the same data, 
 - **Hide cost tracking.** One switch in Settings hides every cost field, column, total and chart. Amounts you've already entered are kept.
 - **Settings that make sense.** Grouped into Appearance, Vehicles, Notifications, Units, Costs, Records, Automation, Server and About, and every change saves on its own.
 - **No search.** The global search, garage search and per-table search are gone. Tag filters remain.
+- **Android and iPhone apps.** Your garage, what's due, notes and documents offline, quick add that works without signal, and CANary in the car over Bluetooth. The Android app is attached to every release; the iPhone app is in TestFlight. See [Phone apps](docs/apps.md).
+- **An API that is the same on every server.** Everything Glovebox keeps about a car can be read and written under `/api/app` with real dates, numbers and flags, whatever language the server runs in; LubeLogger's `/api/vehicle` routes are all still there. See [Phone apps](docs/apps.md#the-full-api-records-vehicles-files).
+- **It tells you when the database is down** instead of showing an empty garage, and dates stay on the day you entered when the server's time zone changes.
 - **Engine health straight from the car** (optional, off until you switch it on). A [CANary](https://github.com/au12/CANary) device in the diagnostic port keeps the odometer current and uploads every drive; Glovebox turns them into a weekly report. See [CANary diagnostics](#canary-diagnostics).
 
 Smaller fixes along the way:
@@ -105,6 +108,10 @@ volumes:
 ```
 
 `docker-compose.postgresql.yml` and `docker-compose.traefik.yml` work the same way as upstream.
+
+**Changing the time zone.** A record's date is a calendar day, and Glovebox keeps showing the day that was entered when the server's `TZ` changes (in LubeLogger, moving a server from UTC to a zone west of it shows every older date a day early). Glovebox remembers the zones its database has been written in from now on. If your server ran somewhere other than UTC before it ran Glovebox 0.6 and its dates are a day off, name those zones once: `GLOVEBOX_PREVIOUS_TIMEZONES=America/Denver` (several, separated by commas). Records are still stored exactly the way LubeLogger stores them.
+
+**When the database can't be reached** (PostgreSQL restarting, the network gone), Glovebox says so, on the page and with a `503` from the API, and saves nothing. It no longer shows an empty garage or reports a record as added that was not stored.
 
 ## Reminder notifications
 
@@ -183,7 +190,7 @@ If the package page on GitHub shows the image as private after the first build, 
 ## More
 
 - [CANary in Glovebox](docs/canary.md): the switch, the device API, what is kept and how a week of drives becomes a report
-- [Phone apps](docs/apps.md): signing a phone in, linking one with a QR code, and the routes the apps use
+- [Phone apps](docs/apps.md): the Android and iPhone apps, signing a phone in, linking one with a QR code, CANary over Bluetooth, and the routes the apps use
 - [Development](docs/development.md): building, tests, releases and continuous integration
 - [Roadmap](ROADMAP.md): what shipped, what is planned (the iPhone and Android apps among it) and what was decided against
 - [Changelog](CHANGELOG.md)

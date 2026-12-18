@@ -156,6 +156,41 @@ With CANary 0.2.0 or later on the device:
 
 ![The car's own tests in the weekly report](screenshots/desktop-canary-own-tests.jpg)
 
+## Marked moments, fill-ups and the mechanic's page
+
+- **Mark this moment.** A tap in the phone app (or on CANary's Live page) puts a marker in the drive
+  being recorded, with an optional note. The drive page lists the moments and its charts show each
+  one as a dashed line.
+- **Fill-ups.** When a drive starts with the tank 15 points or more fuller than the last one ended,
+  the drive page says so, and the phone apps offer to add the fuel record (date and odometer filled
+  in) until there is one within a day of it.
+- **For the mechanic.** A printable page per car (**For the mechanic** on the report): the VIN, trouble
+  codes with what they mean, the conditions when they were stored and common causes, four weeks of
+  findings, failed self-tests, the moments you marked, and the recent service and repairs.
+
+## Another car
+
+CANary belongs to the car whose VIN it reported first. Plugged into another car (to look one over
+before buying it, with **Check a car** on CANary's pages, or a friend's car), its check-ins record no
+odometer or service counters, and its drives are accepted but not kept, so nothing from that car lands
+in this vehicle's records. If CANary reports only the other car for a week, that car becomes its home.
+
+## Mileage log
+
+**Mileage log** on the report lists the drives CANary recorded between two dates: date, start time,
+minutes, the car's odometer at the start and end (when CANary read it), the distance, and a purpose
+you pick per drive (business, personal, commute, medical, charity), with totals per purpose. Print it
+or download it as CSV for taxes or reimbursements. Purposes are kept in `data/canary` (`purposes.json`).
+
+## Safety recalls
+
+Once a month, for each car with CANary, Glovebox asks NHTSA's public recall service (United States)
+for recalls on the car's model and year, also from the report's **Check now**. The model comes from
+the first 11 characters of the VIN CANary read (maker, model, year and plant; the serial number is not
+sent), or from the vehicle's year, make and model. Recalls show on the report and in the phone apps,
+and a new one is announced with ntfy when notifications are on. A recall already repaired on this car
+still shows: NHTSA's list is per model, a dealer can tell from the VIN. Kept in `data/canary/recalls`.
+
 ## Service reminders from the car
 
 Some cars count down to their next service themselves; on the BMW N55 the device reads the oil and

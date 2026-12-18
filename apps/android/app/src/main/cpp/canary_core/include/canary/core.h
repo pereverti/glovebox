@@ -129,6 +129,8 @@ typedef struct cn_platform {
     /* bulk storage (SD card). data_dir may be NULL when no card is mounted. */
     const char *(*data_dir)(void *ctx);
     int (*storage_info)(void *ctx, uint64_t *total, uint64_t *free_bytes);
+    /* optional: "sd" (the default) or "internal" when drives go to the device's own flash */
+    const char *(*storage_kind)(void *ctx);
     uint32_t (*random32)(void *ctx);
     /* Optional: an adapter that does ISO-TP itself (an ELM327 in the phone app). When set, requests go
      * here instead of being framed on can_send/can_recv; the read-only check runs first either way.
@@ -175,6 +177,9 @@ typedef struct {
 int cn_isotp_request(const cn_platform *pf, const cn_addr *a, const uint8_t *req, int req_len, uint8_t *resp,
                      int resp_cap, int timeout_ms, uint32_t *resp_id);
 /* Functional request collecting every responder for timeout_ms. Returns count. */
+/* The one request that is not a read: OBD service 04, clear emissions trouble codes, to the functional
+ * address. Only cn_clear_codes calls it; see there for the conditions. Returns how many units answered 44. */
+int cn_isotp_clear_codes(const cn_platform *pf, int timeout_ms);
 int cn_isotp_request_multi(const cn_platform *pf, const cn_addr *a, const uint8_t *req, int req_len,
                            cn_isotp_msg *out, int max, int timeout_ms);
 
@@ -473,6 +478,9 @@ typedef struct {
     double distance_km, odo_start_km, max_speed, fuel_l;
     int64_t rpm_zero_since;
     bool dtc_logged;
+    bool fuel_checked;   /* the first fuel level of this drive was compared with the last drive's */
+    double fuel_now;     /* the latest fuel level this drive (NAN until read) */
+    int marks;           /* "mark this moment" taps this drive */
 } cn_trip;
 
 typedef struct {
@@ -572,7 +580,8 @@ typedef struct cn_engine {
     bool vin_tried;
     uint32_t pid_support[7]; /* mode 01 bitmaps for 0x01-0xE0 */
     bool pid_support_known;
-    int rpm_sig, speed_sig, odo_sig, fuel_rate_sig;
+    int rpm_sig, speed_sig, odo_sig, fuel_rate_sig, fuel_level_sig;
+    double fuel_last; /* fuel level at the end of the last drive (%), NAN when unknown */
     int probe_pending;
     int rr_cursor;
     int consecutive_timeouts;
@@ -627,6 +636,8 @@ typedef struct cn_engine {
     int64_t boot_mono, last_ui_ms;
     bool reboot_requested, format_requested;
     uint32_t state_sig; /* checksum of the last saved state, to skip writes that change nothing */
+    char link_code[8];  /* the 6-digit code that pairs a phone over Bluetooth (made on first start) */
+    int64_t codes_cleared_wall;
     uint32_t bus_tx, bus_rx, bus_err;
 
     /* internals */
@@ -698,6 +709,9 @@ int cn_worst_severity(const cn_engine *e, int *count_above_ok);
 void cn_trip_begin(cn_engine *e);
 void cn_trip_sample(cn_engine *e, int sig, double value, int64_t now_ms);
 void cn_trip_event(cn_engine *e, const char *kind, const char *json);
+/* "Mark this moment": puts a marker in the drive being recorded, with an optional note (the person
+   noticed something). Returns the seconds into the drive, or -1 when no drive is being recorded. */
+double cn_trip_mark(cn_engine *e, const char *note);
 void cn_trip_end(cn_engine *e, const char *reason);
 void cn_trips_scan(cn_engine *e);
 void cn_trips_retention(cn_engine *e);
@@ -713,6 +727,7 @@ typedef struct {
     const char *query; /* may be NULL */
     const char *body;  /* NUL terminated, may be NULL */
     size_t body_len;
+    bool phone_app; /* from the Glovebox phone app (over the Bluetooth link, or the engine inside the app) */
 } cn_api_req;
 
 typedef struct {
@@ -726,6 +741,56 @@ typedef struct {
 /* Returns false when the path is not an API route (platform serves static files). */
 bool cn_api_handle(cn_engine *e, const cn_api_req *req, cn_api_resp *resp);
 bool cn_query_get(const char *query, const char *key, char *out, size_t n);
+bool cn_ct_equal(const char *a, const char *b, size_t n);
+
+/* Clears the stored emissions trouble codes (OBD service 04): the one write CANary may make. Only for
+ * the Glovebox phone app, with the ignition on and the engine off, after the person confirmed. Writes
+ * what it did to the device log and the drive. Returns 0, or a reason in why. */
+int cn_clear_codes(cn_engine *e, char *why, size_t why_len, cn_buf *cleared_json);
+
+/* ───────────────────────────── phone link ───────────────────────────── */
+
+typedef struct {
+    cn_engine *e;
+    int (*tx)(void *ctx, const uint8_t *data, int len);
+    /* Optional: keeps one message's pieces together when two tasks send at once (an API reply and an
+       upload through the phone). take = 1 to take it, 0 to give it back. */
+    void (*tx_lock)(void *ctx, int take);
+    void *tx_ctx;
+    int mtu;
+    bool connected, authed;
+    uint8_t rx_head[5];
+    char *rx;
+    size_t rx_len, rx_want, rx_cap;
+    int code_fails;
+    int64_t code_fail_ms;
+    volatile bool relay_waiting, relay_done;
+    int relay_status;
+    int64_t relay_time;
+    char relay_location[160];
+    char *relay_body;
+    size_t relay_body_len;
+    /* critical findings already sent to the phone during this drive (one bit per monitor) */
+    char alert_trip[40];
+    uint64_t alerted;
+} cn_link;
+
+void cn_link_init(cn_link *l, cn_engine *e, int (*tx)(void *ctx, const uint8_t *data, int len), void *tx_ctx);
+void cn_link_connected(cn_link *l, int mtu);
+void cn_link_disconnected(cn_link *l);
+void cn_link_feed(cn_link *l, const uint8_t *data, int len);
+bool cn_link_can_relay(const cn_link *l);
+/* Sends the phone each finding that turned critical during this drive, once ('N', a JSON array of
+   {trip, id, title, headline, text}), so the app can alert with sound even in the background.
+   Call every few seconds; it does nothing unless a signed-in phone is connected and a drive is on. */
+void cn_link_poll(cn_link *l);
+/* Makes an HTTP request through the phone (blocks until it answers). 0 or -1, like cn_platform.http. */
+int cn_link_http(cn_link *l, const cn_http_req *req, cn_http_resp *resp);
+void cn_link_forget_phones(cn_engine *e);
+void cn_link_new_code(cn_engine *e);
+void cn_link_load_code(cn_engine *e);
+int cn_link_phone_count(cn_engine *e);
+void cn_link_free(cn_link *l);
 
 #ifdef __cplusplus
 }

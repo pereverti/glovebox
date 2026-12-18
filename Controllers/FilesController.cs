@@ -147,9 +147,13 @@ namespace CarCareTracker.Controllers
         [Route("/documents/{fileName}")]
         [Route("/translations/{fileName}")]
         [Route("/temp/{fileName}")]
-        [ResponseCache(Duration = 0, Location = ResponseCacheLocation.None, NoStore = true)]
         public async Task<IActionResult> GetStaticFile(string fileName)
         {
+            // Uploaded image names are generated per upload, so browser caching avoids re-downloading them on each page.
+            // Only a found image is cached: a "not found" kept for a day would outlast a restore that brings the file back.
+            var isImage = Request.Path.StartsWithSegments("/images", StringComparison.OrdinalIgnoreCase);
+            Response.Headers["Cache-Control"] = "no-store";
+
             if (string.IsNullOrWhiteSpace(fileName))
             {
                 return NotFound();
@@ -158,6 +162,10 @@ namespace CarCareTracker.Controllers
             if (!string.IsNullOrWhiteSpace(fullFilePath))
             {
                 var fileBytes = await _fileHelper.GetFileBytesAsync(fullFilePath);
+                if (isImage && fileBytes.Length > 0)
+                {
+                    Response.Headers["Cache-Control"] = "private, max-age=86400";
+                }
                 if (_mimeTypeProvider.TryGetContentType(fileName, out string? contentType))
                 {
                     return File(fileBytes, contentType);
