@@ -135,11 +135,20 @@ jobs:
             org.opencontainers.image.description=Self-hosted vehicle maintenance: what's due next, reminders with ntfy push notifications, records, and CANary engine-health reports.
             org.opencontainers.image.licenses=MIT
 
+      - name: Build metadata
+        id: buildmeta
+        run: |
+          echo "commit=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          echo "build_date=$(date -u +'%Y-%m-%d %H:%M:%S UTC')" >> "$GITHUB_OUTPUT"
+
       - id: build
         uses: docker/build-push-action@v7
         with:
           context: .
           platforms: linux/amd64,linux/arm64
+          build-args: |
+            GLOVEBOX_COMMIT=${{ steps.buildmeta.outputs.commit }}
+            GLOVEBOX_BUILD_DATE=${{ steps.buildmeta.outputs.build_date }}
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
