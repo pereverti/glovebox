@@ -227,7 +227,8 @@ jobs:
   ios:
     name: iPhone app
     needs: version
-    if: needs.version.outputs.build == 'true'
+    # iOS builds belong to the upstream project's release pipeline, not this Docker-only fork.
+    if: needs.version.outputs.build == 'true' && github.repository == 'au12/glovebox'
     runs-on: macos-26
     timeout-minutes: 45
     defaults:
@@ -280,7 +281,8 @@ jobs:
   testflight:
     name: TestFlight
     needs: [version, ios]
-    if: needs.version.outputs.build == 'true'
+    # Never start macOS/TestFlight jobs in the fork.
+    if: needs.version.outputs.build == 'true' && github.repository == 'au12/glovebox'
     continue-on-error: true
     runs-on: macos-26
     timeout-minutes: 45
