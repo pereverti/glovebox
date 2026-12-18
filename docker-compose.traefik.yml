@@ -2,7 +2,7 @@
 
 services:
   app:
-    image: ghcr.io/au12/glovebox:latest
+    image: ghcr.io/pereverti/glovebox:latest
     restart: unless-stopped
     # volumes used to keep data persistent
     volumes:
