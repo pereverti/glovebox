@@ -11,6 +11,9 @@ on:
       - 'docker-compose*.yml'
       - 'renovate.json'
       - '.github/workflows/renovate.yml'
+      - '.github/workflows/build.yml'
+      - '.github/workflows/sync-upstream.yml'
+      - '.gitattributes'
   workflow_dispatch:
 
 concurrency:
