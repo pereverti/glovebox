@@ -56,10 +56,16 @@ jobs:
         run: |
           set -euo pipefail
 
-          # Work on the fork's main branch, preserving fork-only workflow files.
+          # Work on the fork's main branch, preserving fork-owned workflow files.
           git switch --force-create main origin/main
 
-          # Never force-push. If there is a conflict, abort and leave main untouched.
+          # The fork maintains its own Docker/mobile CI logic in build.yml. Upstream
+          # changes to that one file are intentionally left for manual review/adaptation.
+          # The path-specific merge driver prevents routine upstream edits from blocking sync.
+          git config merge.fork-owned-build.driver true
+          git check-attr merge -- .github/workflows/build.yml
+
+          # Never force-push. Other conflicts still abort and leave main untouched.
           if ! git merge --no-edit upstream/main; then
             git merge --abort || true
             {
@@ -77,6 +83,8 @@ jobs:
           else
             echo "upstream_changed=true" >> "$GITHUB_OUTPUT"
           fi
+
+          echo "The fork-owned .github/workflows/build.yml was preserved. Review upstream workflow changes separately when useful." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Push updated fork main
         if: steps.sync.outputs.upstream_changed == 'true'
