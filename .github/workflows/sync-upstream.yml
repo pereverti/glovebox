@@ -103,6 +103,9 @@ jobs:
           fi
           git add templates/glovebox.xml unraid/glovebox.xml
           git diff --cached --check
+          if ! git diff --cached --quiet; then
+            git commit -m "Sync upstream Unraid templates with fork references"
+          fi
 
           echo "The fork-owned build workflow was preserved. Unraid templates were refreshed from upstream with fork repository references rewritten and XML validation passed." >> "$GITHUB_STEP_SUMMARY"
 
