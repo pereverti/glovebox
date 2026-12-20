@@ -65,7 +65,7 @@ jobs:
           git config merge.fork-owned-build.driver true
           git check-attr merge -- .github/workflows/build.yml templates/glovebox.xml unraid/glovebox.xml
 
-          # Never force-push. Other conflicts still abort and leave main untouched. Other conflicts still abort and leave main untouched.
+          # Never force-push. Other conflicts still abort and leave main untouched.
           if ! git merge --no-edit upstream/main; then
             git merge --abort || true
             {
@@ -76,12 +76,6 @@ jobs:
               echo "Resolve the conflict manually before the next synchronization."
             } >> "$GITHUB_STEP_SUMMARY"
             exit 1
-          fi
-
-          if git diff --quiet origin/main HEAD; then
-            echo "upstream_changed=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "upstream_changed=true" >> "$GITHUB_OUTPUT"
           fi
 
           # Refresh the fork's Unraid templates from the newly merged upstream version,
@@ -105,6 +99,12 @@ jobs:
           git diff --cached --check
           if ! git diff --cached --quiet; then
             git commit -m "Sync upstream Unraid templates with fork references"
+          fi
+
+          if git diff --quiet origin/main HEAD; then
+            echo "upstream_changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "upstream_changed=true" >> "$GITHUB_OUTPUT"
           fi
 
           echo "The fork-owned build workflow was preserved. Unraid templates were refreshed from upstream with fork repository references rewritten and XML validation passed." >> "$GITHUB_STEP_SUMMARY"
