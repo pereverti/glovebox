@@ -63,6 +63,7 @@ jobs:
           # changes to that one file are intentionally left for manual review/adaptation.
           # The path-specific merge driver prevents routine upstream edits from blocking sync.
           git config merge.fork-owned-build.driver true
+          git config merge.fork-owned-unraid-template.driver true
           git check-attr merge -- .github/workflows/build.yml templates/glovebox.xml unraid/glovebox.xml
 
           # Never force-push. Other conflicts still abort and leave main untouched.
@@ -81,7 +82,7 @@ jobs:
           # Refresh the fork's Unraid templates from the newly merged upstream version,
           # then rewrite only repository-owner references so images and links stay on this fork.
           for template in templates/glovebox.xml unraid/glovebox.xml; do
-            git show upstream/main:"$template" \\
+            git show upstream/main:"$template" \
               | sed 's#au12/glovebox#pereverti/glovebox#g' > "$template"
           done
 
