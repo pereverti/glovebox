@@ -63,7 +63,8 @@ jobs:
           # changes to that one file are intentionally left for manual review/adaptation.
           # The path-specific merge driver prevents routine upstream edits from blocking sync.
           git config merge.fork-owned-build.driver true
-          git check-attr merge -- .github/workflows/build.yml
+          git config merge.fork-owned-unraid-template.driver true
+          git check-attr merge -- .github/workflows/build.yml templates/glovebox.xml unraid/glovebox.xml
 
           # Never force-push. Other conflicts still abort and leave main untouched.
           if ! git merge --no-edit upstream/main; then
@@ -78,13 +79,36 @@ jobs:
             exit 1
           fi
 
+          # Refresh the fork's Unraid templates from the newly merged upstream version,
+          # then rewrite only repository-owner references so images and links stay on this fork.
+          for template in templates/glovebox.xml unraid/glovebox.xml; do
+            git show upstream/main:"$template" \
+              | sed 's#au12/glovebox#pereverti/glovebox#g' > "$template"
+          done
+
+          # Fail safely if the templates are malformed or still point at upstream.
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          for path in ("templates/glovebox.xml", "unraid/glovebox.xml"):
+              ET.parse(path)
+          PY
+          if grep -n 'au12/glovebox' templates/glovebox.xml unraid/glovebox.xml; then
+            echo "::error::An upstream repository reference remains in an Unraid template."
+            exit 1
+          fi
+          git add templates/glovebox.xml unraid/glovebox.xml
+          git diff --cached --check
+          if ! git diff --cached --quiet; then
+            git commit -m "Sync upstream Unraid templates with fork references"
+          fi
+
           if git diff --quiet origin/main HEAD; then
             echo "upstream_changed=false" >> "$GITHUB_OUTPUT"
           else
             echo "upstream_changed=true" >> "$GITHUB_OUTPUT"
           fi
 
-          echo "The fork-owned .github/workflows/build.yml was preserved. Review upstream workflow changes separately when useful." >> "$GITHUB_STEP_SUMMARY"
+          echo "The fork-owned build workflow was preserved. Unraid templates were refreshed from upstream with fork repository references rewritten and XML validation passed." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Push updated fork main
         if: steps.sync.outputs.upstream_changed == 'true'

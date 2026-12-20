@@ -1,3 +1,7 @@
 # The fork owns its build workflow: keep its Docker publishing and branch rules
 # rather than attempting to merge upstream's independent build pipeline.
 /.github/workflows/build.yml merge=fork-owned-build
+
+# Unraid templates are upstream-maintained but must point to this fork.
+/templates/glovebox.xml merge=fork-owned-unraid-template
+/unraid/glovebox.xml merge=fork-owned-unraid-template
