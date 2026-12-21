@@ -19,6 +19,7 @@ struct VehicleView: View {
                     VStack(alignment: .leading, spacing: 16) {
                         if canAdd { actions(v).reveal(0) }
                         if canAdd { ForEach(v.fillUps) { f in fillUpCard(f, v) } }
+                        if canAdd { ForEach(v.serviceResets) { r in serviceResetCard(r, v) } }
                         ForEach(v.recalls) { r in RecallCard(recall: r) }
                         comingUp(v, canLog: canAdd).reveal(1)
                         if !v.history.isEmpty { history(v, data).reveal(2) }
@@ -117,17 +118,39 @@ struct VehicleView: View {
         .labelStyle(.titleAndIcon)
     }
 
+    private func serviceResetCard(_ r: GServiceReset, _ v: GVehicle) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            IconChip(symbol: "wrench.and.screwdriver")
+            VStack(alignment: .leading, spacing: 3) {
+                Text("\(r.description) on \(Due.shortDate(r.date))?").font(.gbHeadline)
+                Text("The \(r.name.lowercased()) was reset on the dash\(r.odometer.map { " at \(Due.distance($0, v.unit))" } ?? ""). There's no service record yet.")
+                    .font(.gbFootnote).foregroundStyle(GB.text2)
+            }
+            Spacer(minLength: 4)
+            Button("Add") {
+                var p: [String: String] = ["odometer": String(r.odometer ?? v.odometer), "description": r.description,
+                                           "notes": "\(r.name) reset on the dash, noticed by CANary"]
+                if Due.parseDate(r.date) != nil { p["date"] = String(r.date.prefix(10)) }
+                presenter.open(.edit(vehicleId: v.id, kind: "service", prefill: p))
+            }
+            .font(.gbSub).buttonStyle(.bordered).tint(GB.text)
+        }
+        .padding(14).card()
+    }
+
     private func fillUpCard(_ f: GFillUp, _ v: GVehicle) -> some View {
         HStack(alignment: .top, spacing: 12) {
             IconChip(symbol: "fuelpump")
             VStack(alignment: .leading, spacing: 3) {
                 Text("Filled up on \(Due.shortDate(f.date))?").font(.gbHeadline)
-                Text("CANary saw the tank go from \(f.from) % to \(f.to) %\(f.odometer.map { " at \(Due.distance($0, v.unit))" } ?? ""). There's no fuel record yet.")
+                Text("CANary saw the tank go from \(f.from) % to \(f.to) %\(f.odometer.map { " at \(Due.distance($0, v.unit))" } ?? "")\(f.estFuel.map { ", about \($0.formatted()) \(f.estFuelUnit)" } ?? ""). There's no fuel record yet.")
                     .font(.gbFootnote).foregroundStyle(GB.text2)
             }
             Spacer(minLength: 4)
             Button("Add") {
-                var p: [String: String] = ["odometer": String(f.odometer ?? v.odometer), "notes": "Fill-up noticed by CANary (\(f.from) % to \(f.to) %)"]
+                var p: [String: String] = ["odometer": String(f.odometer ?? v.odometer),
+                                           "notes": "Fill-up noticed by CANary (\(f.from) % to \(f.to) %)" + (f.estFuel.map { "; about \($0.formatted()) \(f.estFuelUnit) by the engine's count since the last fill-up" } ?? "")]
+                if let est = f.estFuel { p["fuelConsumed"] = String(est) }
                 if Due.parseDate(f.date) != nil { p["date"] = String(f.date.prefix(10)) }
                 presenter.open(.edit(vehicleId: v.id, kind: "fuel", prefill: p))
             }
@@ -152,18 +175,24 @@ struct VehicleView: View {
                 }
                 .padding(16).frame(maxWidth: .infinity, alignment: .leading).card()
             } else {
+                let rows: [GDue] = v.rows
                 VStack(spacing: 0) {
-                    ForEach(Array(v.due.prefix(5).enumerated()), id: \.element.id) { i, d in
+                    ForEach(Array(rows.prefix(5).enumerated()), id: \.element.id) { i, d in
                         if i > 0 { Divider().overlay(GB.line) }
                         DueItemRow(due: d, vehicle: v, canLog: canLog)
                     }
                 }
                 .card()
-                if v.due.count > 5 {
+                if rows.count > 5 {
                     NavigationLink(value: Route.records(v.id, "reminder")) {
-                        Text("\(v.due.count - 5) more").font(.gbSub).foregroundStyle(GB.text2)
+                        Text("\(rows.count - 5) more").font(.gbSub).foregroundStyle(GB.text2)
                     }
                 }
+            }
+            // Service goals (0.9) are set up on the web page, opened here; logging one is native (EditRecordView's checklist).
+            if canLog && shown("reminder") {
+                Button { presenter.open(.web("/Vehicle/Index?vehicleId=\(v.id)&goal=new")) } label: { Label("Add a goal", systemImage: "checklist") }
+                    .buttonStyle(QuietButtonStyle()).frame(maxWidth: 220)
             }
         }
     }
@@ -203,7 +232,7 @@ struct VehicleView: View {
         if v.dailyDistance > 0 { rows.append(("Usual pace", "\(Due.distance(Int((v.dailyDistance * 7).rounded()), v.unit)) a week")) }
         let year = data.money(s.costThisYear), total = data.money(s.costTotal)
         if !year.isEmpty { rows.append(("Spent this year", year)) }
-        if !total.isEmpty { rows.append(("Spent in all", total)) }
+        if !total.isEmpty { rows.append(("Spent in total", total)) }
         if let per = s.costPerDistance, per > 0, !data.account.hideCosts { rows.append(("Cost per \(v.unit)", data.money(per, decimals: 2))) }
         if s.openPlans > 0 { rows.append(("Open plans", String(s.openPlans))) }
         return Group {
@@ -288,6 +317,11 @@ struct DueItemRow: View {
                 Pill(text: d.status.label, status: d.status)
                 if d.recurring { Image(systemName: "arrow.triangle.2.circlepath").font(.footnote).foregroundStyle(GB.text3).accessibilityLabel("Repeats") }
                 if d.muted { Image(systemName: "bell.slash").font(.footnote).foregroundStyle(GB.text3).accessibilityLabel("Notifications muted") }
+                if d.isGoalLine && !d.goalName.isEmpty {
+                    Text(d.goalName).font(.barlow(12, .semibold)).foregroundStyle(GB.text2).lineLimit(1)
+                        .padding(.horizontal, 8).padding(.vertical, 2).background(GB.sunken, in: Capsule())
+                        .accessibilityLabel("Part of \(d.goalName)")
+                }
                 Spacer()
                 if canLog {
                     Button {
@@ -302,6 +336,7 @@ struct DueItemRow: View {
                 let target = Due.target(d, unit: v.unit)
                 if !target.isEmpty { Text("· \(target)").font(.gbFootnote).monospacedDigit().foregroundStyle(GB.text3) }
             }
+            if d.isGoalParent { GoalLinesView(job: d, unit: v.unit, canEdit: canLog) { presenter.open(.web("/Vehicle/Index?vehicleId=\(v.id)&goal=\(d.goalId ?? "new")")) } }
             if let p = d.progress { Gauge(progress: p, status: d.status, mark: d.headsUpMark).padding(.top, 2) }
             if let pace = Due.pace(d) { Text(pace.prefix(1).uppercased() + pace.dropFirst()).font(.gbFootnote).foregroundStyle(GB.text3) }
             else if let h = Due.headsUp(d, unit: v.unit) { Text(h).font(.gbFootnote).foregroundStyle(GB.text3) }
@@ -309,6 +344,32 @@ struct DueItemRow: View {
         .padding(.horizontal, 16).padding(.vertical, 14)
         .contentShape(Rectangle())
         .onTapGesture { presenter.push(.record(v.id, "reminder", d.id)) }
+    }
+}
+
+/// A service goal's lines inside its job's row (0.9): those due with it plainly, later ones with when.
+struct GoalLinesView: View {
+    let job: GDue
+    let unit: String
+    let canEdit: Bool
+    let onEdit: () -> Void
+
+    var body: some View {
+        let nested: [GoalLine] = job.goalLines.filter(\.nested)
+        let label: String = nested.isEmpty ? "Goal" : (job.goalKind == "inspection" ? "Points" : "With it")
+        let summary: String = nested.isEmpty
+            ? (job.goalLines.isEmpty ? "No lines yet" : "Its lines are due sooner and shown on their own")
+            : nested.map { $0.dueWith ? $0.due.description : "\($0.due.description) (\(Due.short($0.due, unit: unit)))" }.joined(separator: " · ")
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: "checklist").font(.footnote).foregroundStyle(GB.text3)
+            (Text(label + "  ").font(.barlow(14, .semibold)).foregroundStyle(GB.text2)
+                + Text(summary).font(.gbFootnote).foregroundStyle(nested.isEmpty ? GB.text3 : GB.text))
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            if canEdit {
+                Button("Edit", action: onEdit).font(.barlow(14, .semibold)).foregroundStyle(GB.text2).buttonStyle(.plain)
+            }
+        }
     }
 }
 

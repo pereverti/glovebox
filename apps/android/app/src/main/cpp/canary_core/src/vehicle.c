@@ -242,14 +242,93 @@ static void apply_pid_support(cn_engine *e)
     }
 }
 
-static char *support_path(cn_engine *e)
+static char *support_file(cn_engine *e, const char *kind)
 {
     const char *dir = e->pf.data_dir ? e->pf.data_dir(e->pf.ctx) : NULL;
     if (!dir || !e->vin[0] || !e->profile) return NULL;
     cn_buf b;
     cn_buf_init(&b);
-    cn_buf_printf(&b, "%s/support-%s-%s.json", dir, e->vin, e->profile->hash);
+    cn_buf_printf(&b, "%s/%s-%s-%s.json", dir, kind, e->vin, e->profile->hash);
     return cn_buf_take(&b);
+}
+static char *support_path(cn_engine *e) { return support_file(e, "support"); }
+
+static uint32_t request_key(const cn_request *r) { return ((uint32_t)r->ecu << 24) | ((uint32_t)r->mode << 16) | r->code; }
+
+/* Drives in a row each "moves" reading's identifier answered one exact figure: {"<key>": drives}. */
+static void load_frozen(cn_engine *e)
+{
+    char *path = support_file(e, "frozen");
+    char *text = path ? cn_read_file(path, NULL) : NULL;
+    free(path);
+    cJSON *d = text ? cJSON_Parse(text) : NULL;
+    free(text);
+    if (!cJSON_IsObject(d)) {
+        cJSON_Delete(d);
+        return;
+    }
+    cn_profile *p = e->profile;
+    const cJSON *it;
+    cJSON_ArrayForEach(it, d)
+    {
+        if (!cJSON_IsNumber(it) || !it->string) continue;
+        uint32_t key = (uint32_t)strtoul(it->string, NULL, 16);
+        for (int i = 0; i < p->nrequests; i++)
+            if (request_key(&p->requests[i]) == key) p->requests[i].frozen = (uint8_t)cn_clamp_int(it->valuedouble, 0, 255);
+    }
+    cJSON_Delete(d);
+}
+
+static void save_frozen(cn_engine *e)
+{
+    char *path = support_file(e, "frozen");
+    if (!path) return;
+    cn_profile *p = e->profile;
+    cn_buf b;
+    cn_buf_init(&b);
+    cn_buf_puts(&b, "{");
+    bool first = true;
+    for (int i = 0; i < p->nrequests; i++) {
+        if (!p->requests[i].frozen) continue;
+        cn_buf_printf(&b, "%s\"%08X\":%d", first ? "" : ",", (unsigned)request_key(&p->requests[i]), p->requests[i].frozen);
+        first = false;
+    }
+    cn_buf_puts(&b, "}");
+    if (b.p) cn_write_file(path, b.p, b.len);
+    cn_buf_free(&b);
+    free(path);
+}
+
+/* A reading marked "moves" whose identifier answered one exact figure through FROZEN_DRIVES drives in a
+ * row, with at least FROZEN_MIN_S of it on each, is not a working sensor on this car: the Tiguan has no
+ * low-side fuel pressure sensor, and its identifier answers 0. It is remembered as not reported, so the
+ * reading's next source is used, or the checks that need it say the car does not report it, instead of
+ * "not judged" after every drive. A reading that changes even once starts the count again.
+ * Manufacturer identifiers only: standard OBD-II readings follow the car's own support list. */
+#define FROZEN_DRIVES 3
+#define FROZEN_MIN_S 600
+void cn_frozen_note(cn_engine *e)
+{
+    cn_profile *p = e->profile;
+    if (!p) return;
+    bool dropped = false;
+    for (int i = 0; i < p->nsignals; i++) {
+        cn_signal *s = &p->signals[i];
+        if (!s->moves || s->active < 0 || s->mv_run_s < FROZEN_MIN_S) continue;
+        const cn_source *src = &s->src[s->active];
+        if (src->kind != CN_SRC_UDS || src->req < 0) continue;
+        cn_request *r = &p->requests[src->req];
+        uint8_t before = r->frozen;
+        r->frozen = s->mv_moved ? 0 : (uint8_t)(r->frozen < 255 ? r->frozen + 1 : 255);
+        if (r->frozen != before) e->frozen_dirty = true;
+        if (r->frozen >= FROZEN_DRIVES && r->sup == CN_SUP_OK) {
+            r->sup = CN_SUP_NO;
+            e->support_dirty = dropped = true;
+            cn_log(e, 'w', "%s read %.6g on %d drives in a row without ever changing: taken as not reported by this car (%s %04X)",
+                   s->name, s->mv_first, r->frozen, p->ecus[r->ecu].name, r->code);
+        }
+    }
+    if (dropped) recompute_needed(e);
 }
 
 /* Which manufacturer requests this car answers is remembered per VIN and profile version. */
@@ -278,7 +357,9 @@ static void load_support(cn_engine *e)
         }
     }
     cJSON_Delete(d);
-    if (n) cn_log(e, 'i', "Loaded what this car supports from the last drive (%d requests)", n);
+    if (n && n != e->support_logged) cn_log(e, 'i', "Loaded what this car supports from the last drive (%d requests)", n);
+    if (n) e->support_logged = n; /* read again after the car answers: said once */
+    load_frozen(e);
 }
 
 static void save_support(cn_engine *e)
@@ -301,6 +382,10 @@ static void save_support(cn_engine *e)
     if (b.p) cn_write_file(path, b.p, b.len);
     cn_buf_free(&b);
     free(path);
+    if (e->frozen_dirty) {
+        save_frozen(e);
+        e->frozen_dirty = false;
+    }
 }
 
 static bool load_profile(cn_engine *e, const char *id)
@@ -446,15 +531,18 @@ void cn_engine_destroy(cn_engine *e)
 void cn_net_update(cn_engine *e, const cn_net_status *st)
 {
     lock(e);
-    bool was = e->net.connected;
+    bool was = e->net.connected, was_phone = e->net.connected && e->net.via_phone;
     e->net = *st;
     if (st->connected && !was) {
         e->sync.connected_since_ms = now_ms(e);
         e->sync.did_connect_sync = false;
     }
     unlock(e);
-    if (st->connected && !was) cn_log(e, 'i', "Wi-Fi connected to %s (%s)", st->ssid, st->ip);
-    if (!st->connected && was) cn_log(e, 'i', "Wi-Fi disconnected");
+    if (st->connected && (!was || st->via_phone != was_phone)) {
+        if (st->via_phone) cn_log(e, 'i', "Phone app connected over Bluetooth; drives can upload through it");
+        else cn_log(e, 'i', "Wi-Fi connected to %s (%s)", st->ssid, st->ip);
+    }
+    if (!st->connected && was) cn_log(e, 'i', was_phone ? "Phone app disconnected" : "Wi-Fi disconnected");
 }
 
 /* ───────────── signals ───────────── */
@@ -467,13 +555,13 @@ void cn_signal_update(cn_engine *e, int idx, double value, int64_t now)
     s->value = value;
     s->valid = true;
     s->t_ms = now;
-    if (e->trip.active) {
+    if (e->trip.active && !s->twin) {
         s->n++;
         s->sum += value;
         if (value < s->vmin) s->vmin = value;
         if (value > s->vmax) s->vmax = value;
     }
-    if (s->log) {
+    if (s->log && !s->twin) {
         /* A reading that has not changed is written again only often enough to show it is still alive:
          * whoever reads the log holds each value until it goes stale (cn_rate_stale_ms). This roughly
          * halves the size of a recording without losing anything. */
@@ -571,7 +659,9 @@ static cn_addr addr_for(cn_engine *e, int ecu)
     cn_addr a;
     if (ecu == 0) {
         a = e->obd;
-        if (c->rx) a.rx = c->rx;
+        /* the unit whose support bitmaps were used answers the standard readings */
+        if (e->obd_rx) a.rx = e->obd_rx;
+        else if (c->rx && c->ext == a.ext) a.rx = c->rx;
     } else {
         a.tx = c->tx;
         a.rx = c->rx;
@@ -600,19 +690,91 @@ static bool open_can(cn_engine *e, int bitrate)
     return true;
 }
 
+/* Several control units answer a functional "01 xx": the engine, and on many cars the transmission
+ * too, whichever is quicker first. Standard readings are asked of one unit, so its own support bitmaps
+ * must decide which exist. On a 2018 Tiguan the transmission answered first, and ignition timing,
+ * intake temperature, fuel trims, fuel level and a dozen more were never asked for.
+ * The unit wanted is the profile's "obd" unit when it names one, else the engine's standard address. */
+static uint32_t obd_wanted_rx(cn_engine *e, bool ext)
+{
+    const cn_profile *p = e->profile;
+    if (p && p->necus > 0 && p->ecus[0].rx && p->ecus[0].ext == ext) return p->ecus[0].rx;
+    return ext ? 0x18DAF110u : 0x7E8;
+}
+
+static int popcount32(uint32_t v)
+{
+    int n = 0;
+    for (; v; v &= v - 1) n++;
+    return n;
+}
+
+/* From the replies to "01 <pid>", the wanted unit's bitmap, else the fullest one (the engine supports
+ * the most standard readings). Returns false when no reply is a bitmap. */
+static bool pick_bitmap(const cn_isotp_msg *msgs, int n, uint8_t pid, uint32_t want, uint32_t *bits, uint32_t *from)
+{
+    int best = -1, best_count = -1;
+    for (int i = 0; i < n; i++) {
+        const uint8_t *d = msgs[i].data;
+        if (msgs[i].len < 6 || d[0] != 0x41 || d[1] != pid) continue;
+        uint32_t b = ((uint32_t)d[2] << 24) | ((uint32_t)d[3] << 16) | ((uint32_t)d[4] << 8) | d[5];
+        if (want && msgs[i].id == want) {
+            best = i;
+            break;
+        }
+        if (popcount32(b) > best_count) {
+            best = i;
+            best_count = popcount32(b);
+        }
+    }
+    if (best < 0) return false;
+    const uint8_t *d = msgs[best].data;
+    *bits = ((uint32_t)d[2] << 24) | ((uint32_t)d[3] << 16) | ((uint32_t)d[4] << 8) | d[5];
+    *from = msgs[best].id;
+    return true;
+}
+
+/* Says which units answer standard requests, and which one CANary asks, when that changes. */
+static void note_obd_units(cn_engine *e, const cn_isotp_msg *msgs, int n)
+{
+    uint32_t seen[4];
+    int ns = 0;
+    for (int i = 0; i < n && ns < 4; i++) {
+        if (msgs[i].len < 2 || msgs[i].data[0] != 0x41) continue;
+        bool dup = false;
+        for (int k = 0; k < ns; k++) dup |= seen[k] == msgs[i].id;
+        if (!dup) seen[ns++] = msgs[i].id;
+    }
+    bool same = ns == e->obd_nseen;
+    for (int k = 0; same && k < ns; k++) same = seen[k] == e->obd_seen[k];
+    if (same) return;
+    memcpy(e->obd_seen, seen, sizeof(seen));
+    e->obd_nseen = ns;
+    if (ns <= 1) return; /* one unit: nothing to choose, nothing worth saying */
+    char list[64] = "";
+    size_t o = 0;
+    for (int k = 0; k < ns && o < sizeof(list); k++)
+        o += (size_t)snprintf(list + o, sizeof(list) - o, "%s%X", k ? ", " : "", (unsigned)seen[k]);
+    cn_log(e, 'i', "Standard OBD-II requests answered by %s; readings come from %X", list, (unsigned)e->obd_rx);
+}
+
 /* 0 = no answer, 1 = protocol found, -1 = nobody acknowledged (wrong bit rate or bus asleep) */
 static int try_protocol(cn_engine *e, int bitrate, bool ext)
 {
     if (!open_can(e, bitrate)) return -1;
+    static cn_isotp_msg msgs[6]; /* only the vehicle task detects */
     cn_addr a = {.tx = ext ? 0x18DB33F1u : 0x7DF, .rx = 0, .ext = ext};
-    uint8_t req[2] = {0x01, 0x00}, resp[16];
+    uint8_t req[2] = {0x01, 0x00};
     e->bus_tx++;
-    int n = cn_isotp_request(&e->pf, &a, req, 2, resp, sizeof(resp), 300, NULL);
-    if (n >= 6 && resp[1] == 0x00) {
+    int n = cn_isotp_request_multi(&e->pf, &a, req, 2, msgs, 6, 300);
+    uint32_t bits = 0, from = 0;
+    if (n > 0 && pick_bitmap(msgs, n, 0x00, obd_wanted_rx(e, ext), &bits, &from)) {
         e->bus_rx++;
         e->obd = a;
         e->can_ext = ext;
-        e->pid_support[0] = ((uint32_t)resp[2] << 24) | ((uint32_t)resp[3] << 16) | ((uint32_t)resp[4] << 8) | resp[5];
+        e->pid_support[0] = bits;
+        e->obd_rx = from;
+        note_obd_units(e, msgs, n);
         return 1;
     }
     return n == CN_ERR_BUS ? -1 : 0;
@@ -644,15 +806,17 @@ static bool detect(cn_engine *e)
 
 static void read_pid_support(cn_engine *e)
 {
-    uint8_t resp[16];
+    static cn_isotp_msg msgs[6];
     for (int i = 1; i < 7; i++) {
         if (!(e->pid_support[i - 1] & 1u)) break; /* bit for PID (i*0x20) */
         uint8_t req[2] = {0x01, (uint8_t)(i * 0x20)};
         e->bus_tx++;
-        int n = cn_isotp_request(&e->pf, &e->obd, req, 2, resp, sizeof(resp), 300, NULL);
-        if (n < 6) break;
+        int n = cn_isotp_request_multi(&e->pf, &e->obd, req, 2, msgs, 6, 300);
+        uint32_t bits = 0, from = 0;
+        if (n <= 0 || !pick_bitmap(msgs, n, req[1], e->obd_rx, &bits, &from)) break;
+        if (e->obd_rx && from != e->obd_rx) break; /* another unit's bitmap describes that unit, not ours */
         e->bus_rx++;
-        e->pid_support[i] = ((uint32_t)resp[2] << 24) | ((uint32_t)resp[3] << 16) | ((uint32_t)resp[4] << 8) | resp[5];
+        e->pid_support[i] = bits;
     }
     e->pid_support_known = true;
 }
@@ -831,20 +995,37 @@ static int choose_request(cn_engine *e, int64_t now, bool heartbeat_only)
     return probe;
 }
 
+/* Two readings decoded the same way from the same part of the same reply are the same figure. */
+static bool same_decoding(const cn_source *a, const cn_source *b)
+{
+    if (a->bit != b->bit || a->len != b->len || a->sign != b->sign || a->lsb != b->lsb) return false;
+    double sa = a->mul / a->div, sb = b->mul / b->div;
+    return fabs(sa - sb) <= 1e-12 * fmax(fabs(sa), fabs(sb)) && fabs(a->add - b->add) <= 1e-9;
+}
+
 static void decode(cn_engine *e, int ri, const uint8_t *resp, int len, int64_t now)
 {
     cn_profile *p = e->profile;
     cn_request *r = &p->requests[ri];
     int skip = r->mode == 0x22 ? 3 : 2;
     if (len < skip) return;
+    int done[8], ndone = 0; /* readings already taken from this reply */
     for (int i = 0; i < p->nsignals; i++) {
         cn_signal *s = &p->signals[i];
         if (s->active < 0) continue;
         cn_source *src = &s->src[s->active];
         if (src->req != ri) continue;
+        if (s->extended && !s->twin) {
+            for (int k = 0; k < ndone; k++)
+                if (same_decoding(src, &p->signals[done[k]].src[p->signals[done[k]].active])) s->twin = true;
+        }
+        if (ndone < 8) done[ndone++] = i;
         double raw;
         if (!cn_extract_bits(resp + skip, len - skip, src->bit, src->len, src->sign, src->lsb, &raw)) continue;
+        if (!src->full && cn_raw_unavailable(raw, src->len, src->sign)) continue; /* the unit's "no value" marker */
         double v = raw * src->mul / src->div + src->add;
+        /* colder than any car can be: a raw 0 read through a kelvin offset (-273 °C), not a temperature */
+        if (v < -70 && !strcmp(s->unit, "\xC2\xB0" "C")) continue;
         if (src->has_range && (v < src->lo || v > src->hi)) {
             /* A source that answers with values its range rules out is another encoding of the
              * reading (or another reading): after three such replies, before it ever gave a good

@@ -140,7 +140,17 @@ typedef struct cn_platform {
                    int timeout_ms, uint32_t *resp_id);
     int (*request_multi)(void *ctx, const void *addr, const uint8_t *req, int req_len, void *out, int max,
                          int timeout_ms);
+    /* Optional: a clock that keeps counting through restarts and sleep but may never have been set (the
+     * board's real-time clock after it lost power). Drives recorded before the real time is known are
+     * dated from it once the time arrives (cn_trips_redate). 0 when there is no such clock. */
+    int64_t (*rel_s)(void *ctx);
 } cn_platform;
+
+/* The clock is believed only between these (2024-01-01 and 2040-01-01, UTC). A real-time clock that lost
+ * its power can come back with any date at all; one device's said 2110. */
+#define CN_TIME_MIN 1704067200LL
+#define CN_TIME_MAX 2208988800LL
+static inline bool cn_time_plausible(int64_t t) { return t >= CN_TIME_MIN && t < CN_TIME_MAX; }
 
 /* ───────────────────────────── ISO-TP ───────────────────────────── */
 
@@ -206,6 +216,9 @@ int cn_dtc_parse_obd(const uint8_t *resp, int len, uint8_t kind, uint32_t src, c
 int cn_dtc_parse_uds(const uint8_t *resp, int len, uint32_t src, uint8_t ecu, cn_dtc *out, int max);
 /* Extract bits (MSB-first numbering) from a payload. Returns false when out of range. */
 bool cn_extract_bits(const uint8_t *data, int data_len, int bit, int nbits, bool sign, bool lsb, double *out);
+/* True for a raw value that is a control unit's "no value" marker (all bits set; for a signed figure, the
+ * largest or smallest number). Only for readings of 8 to 32 bits. */
+bool cn_raw_unavailable(double raw, int nbits, bool sign);
 
 /* ───────────────────────────── expressions ───────────────────────────── */
 
@@ -271,6 +284,7 @@ typedef struct {
     uint16_t code; /* PID, DID or CN_DEV_* */
     uint16_t bit;
     bool sign, lsb;
+    bool full;     /* "full": every raw value is a reading, all bits set too (a duty that can reach 100 %) */
     double mul, div, add;
     cn_expr *calc;
     int16_t req; /* index into requests, -1 for device/calc */
@@ -291,8 +305,10 @@ typedef struct {
     bool extended; /* "tier": "extended": recorded and shown, used by no check */
     char service[12];      /* "service": {"item": ...}: a service counter of the car's own, e.g. "oil" */
     char service_name[32];
-    uint8_t service_measures; /* 1 distance left (km), 2 days left */
+    uint8_t service_measures; /* 1 distance left (km), 2 days left, 3 counts up since the service (a reset drops it to 0) */
     bool verified;            /* the profile names cars this reading was confirmed on */
+    bool moves;               /* "moves": true: a live measurement that cannot sit on one exact value for a whole
+                                 drive; a check measuring it waits until it has changed (see cn_monitors_tick) */
     bool has_range;
     double lo, hi; /* plausibility range; outside is discarded */
     cn_source src[CN_MAX_SRC];
@@ -304,9 +320,16 @@ typedef struct {
     double sum, vmin, vmax;
     float hist[CN_HIST];
     uint8_t hist_n, hist_head;
+    bool twin;        /* an imported reading decoded exactly like a reading listed before it, from the same reply:
+                         kept for the live view, left out of recordings (a 2018 Tiguan's boost was written twice) */
     bool logged;      /* written to the current trip's log at least once */
     double log_value; /* the value last written, and when */
     int64_t log_t;
+    /* "moves": the first value seen this drive (as recorded, to six significant digits) and whether a
+       different one has been seen since. Reset with the checks at the start of each drive. */
+    bool mv_has, mv_moved;
+    double mv_first;
+    float mv_run_s; /* seconds this drive it had a value: enough of them without a change and it is frozen */
 } cn_signal;
 
 typedef struct {
@@ -319,6 +342,7 @@ typedef struct {
     int64_t last_ok_ms;
     uint32_t ok_count, err_count;
     int16_t last_err;
+    uint8_t frozen; /* drives in a row its "moves" reading answered one exact figure; at 3 it is taken as not reported */
 } cn_request;
 
 typedef struct {
@@ -348,12 +372,17 @@ typedef struct {
     cn_expr *when, *value;
     cn_mon_text says[2]; /* [0] the default and the "too high" side; [1] the "too low" side of a two-sided check */
     bool two_sided;      /* the profile gave a "low" set */
+    bool watch;          /* "watch": a figure followed drive by drive, never judged and not counted among the checks */
     char *ok_text;
     char *needs; /* the driving this check waits for, completing "needs N of ..." */
     bool enabled;
     char why_disabled[48];
     bool unavailable;        /* a signal it needs is not reported by this car */
     char missing[CN_ID_LEN]; /* that signal */
+    int16_t mv[4];           /* signals with "moves" that its value reads directly */
+    uint8_t nmv;
+    float stuck_s;           /* time its conditions held while one of those had not changed yet this drive */
+    int16_t stuck_sig;       /* which one, -1 none */
     /* accumulators (reset per trip) */
     uint32_t n, n_true, edges, gate_run;
     bool prev_true, reached;
@@ -462,6 +491,7 @@ typedef struct {
     uint8_t nfindings;  /* findings above ok */
     bool raw_deleted;
     int64_t end_mono;   /* this boot only: lets a trip recorded before the clock was set be dated later */
+    int64_t start_rel;  /* undated drive: its start on the platform's relative clock (rel_s), 0 = unknown */
 } cn_trip_info;
 
 #define CN_TRIP_CACHE 240
@@ -469,7 +499,7 @@ typedef struct {
 typedef struct {
     bool active;
     char id[36];
-    int64_t start_mono, start_wall;
+    int64_t start_mono, start_wall, start_rel;
     FILE *f;
     char path[160];
     uint32_t samples;
@@ -485,6 +515,7 @@ typedef struct {
 
 typedef struct {
     bool connected;
+    bool via_phone; /* no Wi-Fi: the phone app's Bluetooth link carries uploads */
     char ssid[33];
     char ip[20];
     int rssi;
@@ -508,6 +539,8 @@ typedef struct {
     char server_profile_hash[12];
     int64_t last_activity_ms; /* last request finished: lets a watchdog tell a long upload from a hung one */
     int failures;             /* syncs failed in a row, for backing off */
+    bool server_packs;        /* the server takes packed drives ("packed_uploads" in its check-in reply) */
+    bool pack_refused;        /* a packed drive did not unpack there: send them as they are until restart */
 } cn_sync;
 
 /* ───────────────────────────── the car's own self-tests (OBD-II service 06) ───────────────────────────── */
@@ -580,6 +613,9 @@ typedef struct cn_engine {
     bool vin_tried;
     uint32_t pid_support[7]; /* mode 01 bitmaps for 0x01-0xE0 */
     bool pid_support_known;
+    uint32_t obd_rx;          /* the unit whose bitmaps those are (the engine, normally 7E8); standard readings ask it */
+    uint32_t obd_seen[4];     /* every unit that answered 01 00, for the log */
+    int obd_nseen, support_logged;
     int rpm_sig, speed_sig, odo_sig, fuel_rate_sig, fuel_level_sig;
     double fuel_last; /* fuel level at the end of the last drive (%), NAN when unknown */
     int probe_pending;
@@ -646,6 +682,7 @@ typedef struct cn_engine {
     int ndtc_tmp;
     uint32_t pick_count, boot_count, extra_tick;
     bool has_vbat, wake_request, support_dirty, heartbeat_logged;
+    bool frozen_dirty; /* the frozen-reading counts changed and are saved with the support file */
     int mil_sig, detect_fails;
     int64_t last_derived_ms, last_eval_ms, last_retention_ms, last_state_save_ms, last_can_open_ms, last_hist_ms;
     char state_profile[40]; /* profile used last time, so the right one loads before the VIN is read */
@@ -688,6 +725,12 @@ void cn_json_service(cn_engine *e, cn_jw *w);
 char *cn_sync_checkin_json(cn_engine *e); /* the check-in body; the caller frees it */
 void cn_json_frame(const cn_freeze *f, cn_jw *w);
 const char *cn_mid_name(uint8_t mid, char *buf, size_t n);
+/* Which of result i's limits are real (bit 0 the lower, bit 1 the upper): a limit at the end of what the
+ * result's scaling can hold is no limit at all (a misfire count allowed 0 to 65535). *close is set when the
+ * result passes but sits near a real limit: within 10 % of the span between its two real limits, or of the
+ * only one's own size. A car often splits one window into two results, the same figure checked once
+ * against an upper and once against a lower limit; such a pair is judged against the window they make. */
+int cn_selftest_limits(const cn_selftest *all, int n, int i, bool *close);
 
 /* signals / monitors */
 void cn_signal_update(cn_engine *e, int idx, double value, int64_t now_ms);
@@ -718,6 +761,19 @@ void cn_trips_retention(cn_engine *e);
 char *cn_trip_path(cn_engine *e, const char *trip_id, const char *ext);
 int cn_trip_mark_uploaded(cn_engine *e, const char *trip_id, uint64_t bytes, bool complete);
 void cn_trips_fix_clock(cn_engine *e); /* call once the wall clock becomes known */
+/* Dates the drives recorded before the real time was known. rel_before is the platform's relative clock
+ * (rel_s) read just before the real time was set, 0 if unknown; wall_now the real time now. */
+void cn_trips_redate(cn_engine *e, int64_t rel_before, int64_t wall_now);
+/* Sets the clock from a source that knows the real time (server, phone, browser, network time) and dates
+   any drives recorded before it. Returns true when the clock changed. */
+bool cn_engine_set_clock(cn_engine *e, int64_t unix_s, const char *source);
+/* At the end of a drive: counts, per "moves" reading, the drives in a row it never changed, and drops
+ * its identifier as not reported by this car after three (engine lock held). */
+void cn_frozen_note(cn_engine *e);
+/* Packs a drive's recording for upload (pack.c): data-line times as steps, deflated as gzip members.
+ * Gives the recording's own CRC-32 and size, which the server checks after unpacking. False when the
+ * memory is not there or the recording has a line the format does not know; send it as it is then. */
+bool cn_pack_recording(const char *src, const char *dst, uint32_t *raw_crc, long *raw_size, void (*tick)(void *), void *ctx);
 
 /* ───────────────────────────── HTTP API ───────────────────────────── */
 

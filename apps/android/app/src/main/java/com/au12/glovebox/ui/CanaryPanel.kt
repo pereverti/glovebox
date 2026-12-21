@@ -60,7 +60,7 @@ fun CanaryPanel(v: GVehicle) {
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (loading && report == null) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         if (offline != null && report != null) item { Hint("Offline copy. $offline") }
-        val r = report ?: run { if (!loading) item { Hint(offline ?: "No report yet.") }; return@LazyColumn }
+        val r = report ?: run { if (!loading) item { Hint(offline ?: "No report yet. The first one appears once a drive from CANary reaches Glovebox.") }; return@LazyColumn }
         item { Headline(r) }
         val findings = r.optJSONArray("findings").objects()
         if (findings.isNotEmpty()) {
@@ -102,7 +102,15 @@ fun CanaryPanel(v: GVehicle) {
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(t.optString("name"), style = MaterialTheme.typography.bodyMedium)
-                                Hint("${sig3(t.optDouble("value"))}${unit(t.optString("unit"))}, allowed ${sig3(t.optDouble("min"))} to ${sig3(t.optDouble("max"))}")
+                                val u = unit(t.optString("unit"))
+                                /* a limit at the end of what the result can hold ("allowed 0 to 65535") limits nothing */
+                                val allowed = when (t.optString("limits", "both")) {
+                                    "none" -> "no limit set"
+                                    "min" -> "at least ${sig3(t.optDouble("min"))}$u"
+                                    "max" -> "at most ${sig3(t.optDouble("max"))}$u"
+                                    else -> "allowed ${sig3(t.optDouble("min"))} to ${sig3(t.optDouble("max"))}"
+                                }
+                                Hint("${sig3(t.optDouble("value"))}$u, $allowed")
                             }
                         }
                     }
@@ -113,6 +121,20 @@ fun CanaryPanel(v: GVehicle) {
         if (passed.isNotEmpty()) {
             item { GroupTitle("Passed") }
             item { Section(if (passed.size == 1) "1 check passed" else "${passed.size} checks passed") { passed.forEach { p -> Row { StatusDot(Tone.GOOD); Spacer(Modifier.width(10.dp)); Text(p.optString("title"), style = MaterialTheme.typography.bodyMedium) } } } }
+        }
+        val watched = r.optJSONArray("watched").objects()
+        if (watched.isNotEmpty()) {
+            item { GroupTitle("Watched") }
+            item {
+                Section("Followed week by week, without a verdict") {
+                    watched.forEach { w ->
+                        Column(Modifier.padding(vertical = 4.dp)) {
+                            Text(w.optString("title"), style = MaterialTheme.typography.bodyMedium)
+                            Text(w.optString("sentence"), style = MaterialTheme.typography.bodySmall, color = gb.text2)
+                        }
+                    }
+                }
+            }
         }
     }
 }

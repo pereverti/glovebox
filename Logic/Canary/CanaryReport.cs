@@ -73,6 +73,8 @@ namespace CarCareTracker.Canary
         /// <summary>Of those, the drives where the check tripped.</summary>
         public int DrivesFlagged { get; set; }
         public string? Missing { get; set; }
+        /// <summary>No verdict because a reading it measures never changed on any drive: names that reading.</summary>
+        public string? Stuck { get; set; }
         public bool Muted { get; set; }
         /// <summary>new, worse, better, cleared, same or empty when there is nothing to compare with.</summary>
         public string Change { get; set; } = string.Empty;
@@ -131,11 +133,13 @@ namespace CarCareTracker.Canary
         public string Headline { get; set; } = string.Empty;
         public string Summary { get; set; } = string.Empty;
 
-        public IEnumerable<CanaryWeekCheck> Findings => Checks.Where(x => x.Status.IsFinding() && !x.Muted).OrderByDescending(x => x.Status);
-        public IEnumerable<CanaryWeekCheck> Passed => Checks.Where(x => x.Status == CanarySeverity.Ok);
-        public IEnumerable<CanaryWeekCheck> Waiting => Checks.Where(x => x.Status == CanarySeverity.NoData);
-        public IEnumerable<CanaryWeekCheck> Unavailable => Checks.Where(x => x.Status == CanarySeverity.Unavailable);
-        public IEnumerable<CanaryWeekCheck> MutedFindings => Checks.Where(x => x.Status.IsFinding() && x.Muted);
+        public IEnumerable<CanaryWeekCheck> Findings => Checks.Where(x => !x.Check.Watch && x.Status.IsFinding() && !x.Muted).OrderByDescending(x => x.Status);
+        public IEnumerable<CanaryWeekCheck> Passed => Checks.Where(x => !x.Check.Watch && x.Status == CanarySeverity.Ok);
+        public IEnumerable<CanaryWeekCheck> Waiting => Checks.Where(x => !x.Check.Watch && x.Status == CanarySeverity.NoData);
+        public IEnumerable<CanaryWeekCheck> Unavailable => Checks.Where(x => !x.Check.Watch && x.Status == CanarySeverity.Unavailable);
+        public IEnumerable<CanaryWeekCheck> MutedFindings => Checks.Where(x => !x.Check.Watch && x.Status.IsFinding() && x.Muted);
+        /// <summary>Figures followed without a verdict that have a value this week.</summary>
+        public IEnumerable<CanaryWeekCheck> Watched => Checks.Where(x => x.Check.Watch && x.Value != null);
         /// <summary>What is different from the last week that had a verdict.</summary>
         public IEnumerable<CanaryWeekCheck> Changed => Checks.Where(x => !x.Muted && x.Change is "new" or "worse" or "better" or "cleared");
     }
@@ -308,6 +312,13 @@ namespace CarCareTracker.Canary
             if (check.PerTrip)
             {
                 var verdicts = mine.Where(x => (x.Status == CanarySeverity.Ok || x.Status.IsFinding()) && x.Value != null).ToList();
+                if (verdicts.Count > 0 && check.Watch && check.Stat == "delta")
+                {
+                    /* a watched count ("misfires the engine counted") adds up over the week */
+                    result.Status = CanarySeverity.Ok;
+                    result.Value = verdicts.Sum(x => x.Value!.Value);
+                    return result;
+                }
                 if (verdicts.Count > 0)
                 {
                     /* judge by today's thresholds, then take the worst drive */
@@ -324,6 +335,8 @@ namespace CarCareTracker.Canary
             }
             if (withData.Count == 0)
             {
+                /* nothing counted: say so if a frozen reading is why, rather than "needs more driving" */
+                result.Stuck = mine.LastOrDefault(x => x.Stuck != null)?.Stuck;
                 return result;
             }
             var pooled = CanaryCheckEngine.Evaluate(check, CanaryCheckEngine.Merge(check.Id, withData.Select(x => x.State!)), 0);

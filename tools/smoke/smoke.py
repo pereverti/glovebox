@@ -16,6 +16,8 @@ What it checks:
   - a server that already holds CANary data starts with the switch on (the upgrade path)
   - the phone apps' API: sign-in, sync, and /api/app's typed records, vehicles, summary and uploads,
     for every record kind, including on a server whose language writes decimals with a comma
+  - service goals: starters, nesting, logging a goal, inspections, changing and deleting goals, the
+    service type list and suggestions, and both in the backup
   - the Unraid template's two copies are identical
 
 Needs Python 3.9+ and nothing else. Exit code 0 means every check passed.
@@ -144,8 +146,11 @@ def main():
         page = srv.get(f"/Vehicle/Index?vehicleId={vehicle}")[1].decode("utf-8", "replace")
         check("the vehicle page has no trace of CANary while it is off", "canary" not in page.lower())
         check("its pages answer 404 while it is off", srv.get(f"/Canary/Report?vehicleId={vehicle}")[0] == 404)
+        admin = srv.get("/Admin")[1].decode("utf-8", "replace")
+        check("the admin page shows the CANary switch, unchecked", 'id="adminCanary"' in admin and 'id="adminCanary" onchange="adminSetCanary(this)" checked' not in admin)
+        check("the admin page asks to turn sign-in on before people can be added", "Turn on sign-in to add people" in admin)
         settings = srv.get("/Home/Settings")[1].decode("utf-8", "replace")
-        check("Settings shows the switch, unchecked", 'id="enableCanary"' in settings and 'id="enableCanary" checked' not in settings)
+        check("Settings > Server points to the admin page", 'href="/Admin#people"' in settings and 'href="/Admin#canary"' in settings)
 
         print("Switched on")
         status, reply = srv.json("POST", "/Canary/SetEnabled", form={"enabled": "true"})
@@ -202,9 +207,14 @@ def main():
                  {"mid": 1, "tid": 1, "name": "Oxygen sensor, bank 1 sensor 1", "value": 0.45, "min": 0.4, "max": 0.5, "unit": "V", "passed": True}]
         frame = {"coolant_temp": 88.0, "rpm": 2150.0, "speed": 72.0}
         lines = []
+        # recent, so the app is offered its fill-up, and after the first drive (a fixture just made is dated minutes ago)
+        fixture_start = next((int(l.split()[1]) for l in raw.decode().splitlines() if l.startswith("#start ")), 0)
+        start2 = max(now - 1800, fixture_start + 60)
         for line in raw.decode().splitlines():
+            if line.startswith("!") and line.split(" ", 2)[1:2] == ["selftests"]:
+                continue  # the recorded drive's own results; this drive carries the ones below
             if line.startswith("#start "):
-                line = f"#start {now - 1800}"  # recent, so the app is offered its fill-up
+                line = f"#start {start2}"
             if line.startswith("!0 dtc "):
                 line = "!0 dtc " + json.dumps({"codes": [{"code": "P0301", "kind": "stored", "module": "Engine (OBD-II)", "frame": frame}]})
                 lines.append("!0 selftests " + json.dumps({"tests": tests}))
@@ -213,7 +223,7 @@ def main():
             lines.append(line)
         raw2 = ("\n".join(lines) + "\n").encode()
         trip2 = "20261216T190406Z-smoke"
-        status, reply = srv.json("POST", f"/api/canary/trips/{trip2}/chunk?vehicleId={vehicle}&offset=0&total={len(raw2)}&crc={zlib.crc32(raw2) & 0xFFFFFFFF:08x}&device=canary-smoke&start={now - 1800}",
+        status, reply = srv.json("POST", f"/api/canary/trips/{trip2}/chunk?vehicleId={vehicle}&offset=0&total={len(raw2)}&crc={zlib.crc32(raw2) & 0xFFFFFFFF:08x}&device=canary-smoke&start={start2}",
                                  body=raw2, headers={"Content-Type": "application/octet-stream"})
         check("a drive with self-test results and a freeze frame uploads", bool(reply and reply.get("complete")), f"{status} {reply}")
         status, reply = srv.json("POST", "/Canary/SaveSettings", form={"vehicleId": str(vehicle), "recordOdometer": "true", "odometerUnit": "mi", "odometerOffset": "0",
@@ -253,6 +263,57 @@ def main():
         check("a drive of another car is accepted but not kept", bool(reply and reply.get("complete")) and status2 == 404, f"{status} {reply} page {status2}")
         srv.json("POST", f"/api/canary/checkin?vehicleId={vehicle}", body=json.dumps(dict(checkin2, time=now + 400)).encode(), headers={"Content-Type": "application/json"})
 
+        print("Packed drives and the dash's oil service")
+        status, reply = srv.json("POST", f"/api/canary/checkin?vehicleId={vehicle}", body=json.dumps(dict(checkin2, time=now + 180)).encode(), headers={"Content-Type": "application/json"})
+        check("the check-in reply says drives may come packed", status == 200 and reply and reply.get("packed_uploads") == 1, f"{status} {reply}")
+        # a later drive on which the cluster's oil wear counter reads 0: the oil service was reset on the dash
+        wear = next((l.split()[1] for l in raw.decode().splitlines() if l.startswith("#sig ") and l.split()[2] == "dash_oil_thermal_wear"), None)
+        lines3 = []
+        for line in raw.decode().splitlines():
+            if line.startswith("!") and line.split(" ", 2)[1:2] == ["selftests"]:
+                continue
+            if line.startswith("#start "):
+                line = f"#start {start2 + 3600}"
+            f = line.split(" ")
+            if wear and len(f) == 3 and line[:1].isdigit() and f[1] == wear:
+                line = f"{f[0]} {f[1]} 0"
+            lines3.append(line)
+        raw3 = ("\n".join(lines3) + "\n").encode()
+
+        def pack(data):
+            """What CANary 0.6 sends: each data line's time as the step from the one before, in gzip members."""
+            out, prev = [], 0
+            for line in data.decode().split("\n"):
+                f = line.split(" ")
+                if len(f) == 3 and line[:1].isdigit():
+                    out.append(f"{int(f[0]) - prev} {f[1]} {f[2]}")
+                    prev = int(f[0])
+                else:
+                    out.append(line)
+            text = "\n".join(out).encode()
+            return b"".join(gzip.compress(text[i:i + 131072], mtime=0) for i in range(0, len(text), 131072))
+
+        packed = pack(raw3)
+        check("packing makes a drive much smaller", len(packed) * 3 < len(raw3), f"{len(packed)} of {len(raw3)}")
+        trip_packed = "20261216T210406Z-smoke"
+        q = f"vehicleId={vehicle}&enc=cnz&rawsize={len(raw3)}&rawcrc={zlib.crc32(raw3) & 0xFFFFFFFF:08x}"
+        status, reply = srv.json("GET", f"/api/canary/trips/{trip_packed}/status?{q}")
+        check("a packed upload starts from nothing", status == 200 and reply.get("received") == 0 and reply.get("complete") is False, f"{status} {reply}")
+        half = len(packed) // 2
+        for off, piece in ((0, packed[:half]), (half, packed[half:])):
+            status, reply = srv.json("POST", f"/api/canary/trips/{trip_packed}/chunk?{q}&offset={off}&total={len(packed)}&crc={zlib.crc32(piece) & 0xFFFFFFFF:08x}&device=canary-smoke&start={start2 + 3600}",
+                                     body=piece, headers={"Content-Type": "application/octet-stream"})
+        check("a packed drive arrives whole, unpacked to the recording", status == 200 and reply and reply.get("complete") is True, f"{status} {reply}")
+        stored = gzip.decompress((data / "canary" / f"v{vehicle}" / "trips" / f"{trip_packed}.cnl.gz").read_bytes()) if (data / "canary" / f"v{vehicle}" / "trips" / f"{trip_packed}.cnl.gz").exists() else b""
+        check("the server keeps the recording itself", stored == raw3, f"{len(stored)} bytes")
+        bad = "20261216T220406Z-smoke"
+        qb = f"vehicleId={vehicle}&enc=cnz&rawsize={len(raw3)}&rawcrc={(zlib.crc32(raw3) ^ 1) & 0xFFFFFFFF:08x}"
+        status, reply = srv.json("POST", f"/api/canary/trips/{bad}/chunk?{qb}&offset=0&total={len(packed)}&crc={zlib.crc32(packed) & 0xFFFFFFFF:08x}&device=canary-smoke&start={start2 + 7200}",
+                                 body=packed, headers={"Content-Type": "application/octet-stream"})
+        check("a packed drive that does not unpack to the recording is refused with 422", status == 422 and reply and reply.get("received") == 0, f"{status} {reply}")
+        status, body = srv.get(f"/Canary/Trip?vehicleId={vehicle}&tripId={trip_packed}")
+        check("the drive page says the oil service was reset on the dash", status == 200 and "Oil service reset on the dash before this drive" in body.decode("utf-8", "replace"), f"{status}")
+
         print("Phone app API")
         status, reply = srv.json("POST", "/api/app/signin", body=json.dumps({"device": "Smoke phone"}).encode(), headers={"Content-Type": "application/json"})
         token = (reply or {}).get("token") or ""
@@ -265,6 +326,8 @@ def main():
         status, again = srv.json("GET", f"/api/app/sync?version={sync.get('version')}", headers=app)
         fills = (v1 or {}).get("fillUps") or []
         check("the sync offers the fill-up CANary noticed", any(f.get("from") == 18 and f.get("to") == 92 and f.get("odometer") == round(165700.4 / 1.609344) for f in fills), str(fills)[:300])
+        resets = (v1 or {}).get("serviceResets") or []
+        check("the sync offers the oil service reset CANary noticed", any(r.get("item") == "oil" and r.get("description") == "Oil change" and r.get("tripId") == trip_packed for r in resets), str(resets)[:300])
         status, page = srv.get(f"/Canary/Trip?vehicleId={vehicle}&tripId={trip2}")
         page = page.decode() if isinstance(page, bytes) else page
         check("the drive page shows the marked moment and the fill-up", status == 200 and "rattle over bumps" in page and "Filled up before this drive" in page, str(status))
@@ -447,6 +510,76 @@ def main():
         check("a reminder that doesn't repeat says so", status == 409 and "repeat" in (reply or {}).get("error", ""), f"{status} {reply}")
         check("a reminder is only reached through its own car", api("POST", f"/api/app/vehicles/{vehicle}/reminders/{fluid.get('id', 0)}/done")[0] == 404)
 
+        print("Service goals and service types (0.9)")
+        goals = f"/api/app/vehicles/{car2}/goals"
+        status, starters = api("GET", f"{goals}/starters")
+        check("the goal starters come in the car's unit", status == 200 and starters.get("unit") == "mi"
+              and [x["key"] for x in starters.get("starters", [])] == ["oil", "brakes", "inspection", "major", "custom"], f"{status} {starters}")
+        api("POST", f"{r2}/service", {"date": day(-150), "odometer": 49000, "description": "Oil change", "cost": 80})
+        status, made_goal = api("POST", goals, {"starter": "oil"})
+        oil = (made_goal or {}).get("goal") or {}
+        oil_lines = {l["name"]: l for l in oil.get("lines", [])}
+        check("a goal made from a starter makes its reminders, first due from the last time the job was logged",
+              status == 201 and oil.get("name") == "Oil change" and oil.get("due", {}).get("dueOdometer") == 54000
+              and set(oil_lines) == {"Oil filter", "Tire rotation", "Engine air filter"}, f"{status} {made_goal}")
+        check("a line on the job's schedule is due with it; one on its own schedule isn't",
+              oil_lines.get("Oil filter", {}).get("dueWithParent") is True and oil_lines.get("Oil filter", {}).get("nested") is True
+              and oil_lines.get("Engine air filter", {}).get("dueWithParent") is False, str(oil_lines)[:400])
+        status, sync = srv.json("GET", "/api/app/sync", headers=app)
+        v2 = next((v for v in (sync or {}).get("vehicles", []) if v["id"] == car2), {})
+        rows = {d["description"]: d for d in v2.get("due", [])}
+        check("the sync keeps every reminder on its own row, marked with its goal (the apps nest them)",
+              rows.get("Oil change", {}).get("goalId") == oil.get("id") and rows.get("Oil change", {}).get("goalParentId") is None
+              and rows.get("Oil filter", {}).get("goalParentId") == oil.get("parentReminderId") and rows.get("Oil filter", {}).get("goalKind") == "service", str(rows)[:400])
+        check("the sync carries the service names and what this car had done lately",
+              "Spark plugs" in (sync or {}).get("serviceNames", []) and "Oil change" in v2.get("recentDescriptions", []), str(v2.get("recentDescriptions")))
+        overview = srv.get(f"/Vehicle/GetVehicleOverview?vehicleId={car2}")[1].decode("utf-8", "replace")
+        check("the overview folds the lines into the job's row", overview.count('class="gb-due-goal"') == 1 and "data-gb-goal=" in overview
+              and overview.count(">Oil filter<") == 1 and "Engine air filter" in overview, str(overview.count("gb-due-goal")))
+        tab = srv.get(f"/Vehicle/GetReminderRecordsByVehicleId?vehicleId={car2}")[1].decode("utf-8", "replace")
+        check("the reminders tab still lists every reminder, marked", tab.count('class="gb-goal-tag') == 4, str(tab.count('class="gb-goal-tag')))
+        status, done = api("POST", f"{goals}/{oil.get('id')}/done", {"cost": 95.5, "notes": "Synthetic", "odometer": 51500, "date": day(0)})
+        record = (done or {}).get("record") or {}
+        check("logging a goal stores one service record that says what was done",
+              status == 201 and record.get("description") == "Oil change" and record.get("cost") == 95.5
+              and record.get("notes") == "Synthetic\n\nDone: Oil filter, Tire rotation", f"{status} {done}")
+        after = {l["name"]: l for l in (done or {}).get("goal", {}).get("lines", [])}
+        check("the job and the lines done with it move on; a line not due stays put",
+              (done or {}).get("goal", {}).get("due", {}).get("dueOdometer") == 56500 and after.get("Oil filter", {}).get("due", {}).get("dueOdometer") == 56500
+              and after.get("Engine air filter", {}).get("due", {}).get("dueOdometer") == oil_lines.get("Engine air filter", {}).get("due", {}).get("dueOdometer")
+              and len((done or {}).get("moved", [])) == 3, str(done)[:500])
+        status, insp = api("POST", goals, {"starter": "inspection"})
+        points = {l["name"]: l["reminderId"] for l in ((insp or {}).get("goal") or {}).get("lines", [])}
+        status, done = api("POST", f"{goals}/{insp['goal']['id']}/done", {"lines": [rid for name, rid in points.items() if name != "Horn"]})
+        check("an inspection notes the point that failed, and that point stays due",
+              status == 201 and "Failed (still due): Horn" in ((done or {}).get("record") or {}).get("notes", "") and points.get("Horn") not in (done or {}).get("moved", []), str(done)[:300])
+        status, reply = api("POST", goals, {"parentReminderId": oil.get("parentReminderId")})
+        check("a reminder can't be in two goals", status == 409, f"{status} {reply}")
+        status, reply = api("POST", goals, {"parentReminderId": figures.get("Wipers", {}).get("id", 0)})
+        check("a reminder that doesn't repeat can't be a goal's job", status == 400 and "repeat" in (reply or {}).get("error", ""), f"{status} {reply}")
+        status, from_existing = api("POST", goals, {"parentReminderId": fluid.get("id", 0), "lines": [{"name": "Brake pads"}]})
+        check("a goal can start from a repeating reminder you already have", status == 201 and from_existing["goal"]["name"] == "Brake fluid"
+              and [l["name"] for l in from_existing["goal"]["lines"]] == ["Brake pads"], f"{status} {from_existing}")
+        keep_id = from_existing["goal"]["lines"][0]["reminderId"]
+        status, changed = api("PUT", f"{goals}/{from_existing['goal']['id']}", {"lines": [], "add": [{"name": "Rotors", "every": {"months": 24}}], "kind": "inspection"})
+        check("a goal's lines can be changed; a line taken out stays a reminder", status == 200 and [l["name"] for l in changed["goal"]["lines"]] == ["Rotors"]
+              and changed["goal"]["kind"] == "inspection" and api("GET", f"{r2}/reminder/{keep_id}")[0] == 200, f"{status} {changed}")
+        status, reply = api("DELETE", f"{goals}/{from_existing['goal']['id']}")
+        check("deleting a goal keeps its reminders", status == 200 and api("GET", f"{r2}/reminder/{fluid.get('id', 0)}")[0] == 200
+              and api("GET", f"{goals}/{from_existing['goal']['id']}")[0] == 404, f"{status} {reply}")
+        check("goals are only reached through their own car", api("GET", f"/api/app/vehicles/{vehicle}/goals/{oil.get('id')}")[0] == 404)
+        check("goals are files under data/goals, not in the database", (data / "goals" / f"vehicle-{car2}.json").exists())
+        status, catalog = api("GET", "/api/app/catalog/services")
+        check("the service type list starts with the built-in names", status == 200 and catalog["items"][0]["name"] == "Oil change" and catalog.get("canManageBuiltIns") is True, f"{status}")
+        status, reply = api("POST", "/api/app/catalog/services", {"name": "  Valve   adjustment "})
+        status2, _ = api("POST", "/api/app/catalog/services", {"name": "valve adjustment"})
+        check("anyone who can edit adds a service type; the same name twice is refused", status == 201 and status2 == 409
+              and any(x["name"] == "Valve adjustment" and x["canRemove"] for x in reply.get("items", [])), f"{status} {status2}")
+        status, hints = api("GET", f"/api/app/vehicles/{car2}/suggestions")
+        check("a car's description fields suggest what it had done, then the list", status == 200 and hints["names"][0] == "Oil change"
+              and "Valve adjustment" in hints["names"] and len(hints["names"]) == len({n.lower() for n in hints["names"]}), str(hints)[:300])
+        check("the list is a file under data/catalog", (data / "catalog" / "services.json").exists())
+
         gone = [kind for kind, rid in made.items() if api("DELETE", f"{records}/{kind}/{rid}")[0] != 200 or api("GET", f"{records}/{kind}/{rid}")[0] != 404]
         check("every kind can be deleted", not gone, str(gone))
 
@@ -460,10 +593,13 @@ def main():
         backup = data / str(name).lstrip("/") if name else None
         inside = zipfile.ZipFile(backup).namelist() if backup and backup.exists() else []
         check("a backup includes CANary's files", f"canary/v{vehicle}/trips/{trip}.cnl.gz" in inside and "canary/server.json" in inside, f"{name}: {len(inside)} entries")
+        check("a backup includes service goals and the service type list", f"goals/vehicle-{car2}.json" in inside and "catalog/services.json" in inside)
         shutil.rmtree(data / "canary")
         srv.request("POST", "/Canary/SetEnabled", form={"enabled": "false"})
         status, ok = srv.json("POST", "/Files/RestoreBackup", form={"fileName": name})
         check("a restore brings them back, switch included", ok is True and (trips / f"{trip}.json").exists() and srv.get("/api/canary/hello")[0] == 200, f"{status} {ok}")
+        check("a restore brings the goals back with their database", (data / "goals" / f"vehicle-{car2}.json").exists()
+              and srv.json("GET", f"/api/app/vehicles/{car2}/goals")[1].get("goals", [{}])[0].get("name") == "Oil change")
 
         print("Switched off again")
         srv.request("POST", "/Canary/SetEnabled", form={"enabled": "false"})
@@ -497,6 +633,176 @@ def main():
         check("/api/app stores 41.07 as 41.07 whatever the server's language", status == 201 and record.get("cost") == 41.07 and record.get("fuelConsumed") == 12.345, f"{status} {reply}")
         status, upstream = srv.json("GET", f"/api/vehicle/gasrecords?vehicleId={car}")
         check("and upstream's API shows it the server's way", status == 200 and upstream and upstream[0]["cost"].startswith("41,07"), str(upstream)[:200])
+    finally:
+        srv.stop()
+
+    print("A server with sign-in: people, phones and CANary keys")
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+
+    plain = urllib.request.build_opener(NoRedirect)
+
+    def answer(method, path, body=None, headers=None):
+        """The status as sent, a redirect to the sign-in page included (urllib would follow it)."""
+        req = urllib.request.Request(srv.base + path, data=body, method=method, headers=headers or {})
+        try:
+            with plain.open(req, timeout=60) as r:
+                return r.status
+        except urllib.error.HTTPError as e:
+            return e.code
+
+    secure = work / "signin"
+    shutil.copytree(published, secure, ignore=shutil.ignore_patterns("data", "smoke.log"))
+    srv = Server(secure)
+    try:
+        srv.start()
+        jh = {"Content-Type": "application/json"}
+        status, added = srv.json("POST", "/api/vehicles/add", body=json.dumps({
+            "year": "2016", "make": "BMW", "model": "435i", "identifier": "LicensePlate", "licensePlate": "OWN1", "fuelType": "Gasoline"}).encode(), headers=jh)
+        car = ((added or {}).get("additionalData") or {}).get("vehicleId", 1)
+        srv.request("POST", "/Canary/SetEnabled", form={"enabled": "true"})
+        status, ok = srv.json("POST", "/Login/CreateLoginCreds", form={"userName": "owner", "password": "owner-pass-1"})
+        signed_in_needed = False
+        for _ in range(40):
+            if answer("GET", "/api/app/sync") in (401, 302):
+                signed_in_needed = True
+                break
+            time.sleep(0.25)
+        check("turning sign-in on makes the API ask for it", ok is True and signed_in_needed, f"{status} {ok}")
+        jar = __import__("http.cookiejar").cookiejar.CookieJar()
+        browser = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+
+        def web(method, path, form=None):
+            data = urllib.parse.urlencode(form, doseq=True).encode() if form is not None else None
+            req = urllib.request.Request(srv.base + path, data=data, method=method,
+                                         headers={"Content-Type": "application/x-www-form-urlencoded"} if data is not None else {})
+            try:
+                with browser.open(req, timeout=60) as r:
+                    body = r.read()
+                    code = r.status
+            except urllib.error.HTTPError as e:
+                body, code = e.read(), e.code
+            try:
+                return code, json.loads(body)
+            except ValueError:
+                return code, body.decode("utf-8", "replace")
+
+        status, reply = web("POST", "/Login/Login", {"userName": "owner", "password": "owner-pass-1", "isPersistent": "true"})
+        status, page = web("GET", "/Admin")
+        check("the owner account opens the admin page", status == 200 and "Owner account" in page and "Add a person" in page, str(status))
+
+        def phone(username, password, device):
+            status, reply = srv.json("POST", "/api/app/signin", body=json.dumps({"username": username, "password": password, "device": device}).encode(), headers=jh)
+            return (reply or {}).get("token"), reply
+
+        owner_token, reply = phone("owner", "owner-pass-1", "Owner's Pixel")
+        oh = {"x-api-key": owner_token or "", "Content-Type": "application/json"}
+        status, setup = srv.json("POST", f"/api/app/canary/setup?vehicleId={car}", body=b"{}", headers=oh)
+        key1 = (setup or {}).get("apiKey")
+        check("the owner account gets a key for CANary from the phone (0.7.1 refused it)", status == 200 and bool(key1) and setup.get("serverTime", 0) > 0, f"{status} {setup}")
+        checkin = {"device": "canary-signin", "name": "CANary-S1", "fw": "0.4.0", "board": "smoke-test", "vin": "WBA4B3C51GG123456",
+                   "profile": {"id": "smoke", "name": "Smoke", "hash": "00000000"}, "odometer_km": 100000.0, "odometer_time": int(time.time()),
+                   "state": "off", "time": int(time.time()), "pending_trips": 0, "link_code": "246810"}
+        status, reply = srv.json("POST", f"/api/canary/checkin?vehicleId={car}", body=json.dumps(checkin).encode(), headers={"x-api-key": key1 or "", **jh})
+        check("CANary checks in with that key", status == 200 and (reply or {}).get("ok"), f"{status} {reply}")
+        status, view = srv.json("GET", f"/api/app/canary/status?vehicleId={car}", headers=oh)
+        check("the phone sees that Glovebox heard from CANary, and the key it uses", status == 200 and view.get("enabled") and (view.get("device") or {}).get("seenAt", 0) >= setup.get("serverTime", 0) - 5
+              and (view.get("key") or {}).get("inUse") is True and (view.get("device") or {}).get("linkCode") == "246810", f"{status} {view}")
+        odo = (view.get("device") or {}).get("odometer", 0)
+        check("the phone sees the odometer CANary wrote to the car, so it can say no dongle is needed", odo > 0 and (view.get("device") or {}).get("recordsOdometer") is True
+              and (view.get("device") or {}).get("odometerAt", 0) > 0, str(view.get("device")))
+        status, sync = srv.json("GET", "/api/app/sync", headers=oh)
+        dev = next((v.get("canaryDevice") for v in (sync or {}).get("vehicles", []) if v.get("id") == car), None) or {}
+        check("the sync carries it too, for the phone to show offline", dev.get("odometer") == odo and dev.get("recordsOdometer") is True, str(dev))
+        status, setup2 = srv.json("POST", f"/api/app/canary/setup?vehicleId={car}", body=b"{}", headers=oh)
+        key2 = (setup2 or {}).get("apiKey")
+        status, reply = srv.json("POST", f"/api/canary/checkin?vehicleId={car}", body=json.dumps(checkin).encode(), headers={"x-api-key": key1 or "", **jh})
+        check("setting it up again keeps the old key working until the device moves on", status == 200, str(status))
+        status, reply = srv.json("POST", f"/api/canary/checkin?vehicleId={car}", body=json.dumps(checkin).encode(), headers={"x-api-key": key2 or "", **jh})
+        status_old = answer("POST", f"/api/canary/checkin?vehicleId={car}", body=json.dumps(checkin).encode(), headers={"x-api-key": key1 or "", **jh})
+        check("once it checks in with the new key, the old one is gone", bool(key2) and key2 != key1 and status == 200 and status_old in (302, 401, 403), f"{status} {status_old}")
+        status, match = srv.json("GET", "/api/app/canary/vehicle?vin=WBA4B3C51GG123456", headers=oh)
+        check("the phone finds the car by CANary's VIN", status == 200 and match.get("vehicleId") == car, f"{status} {match}")
+
+        status, reply = web("POST", "/Admin/AddUser", {"userName": "sarah", "email": "sarah@example.com", "password": "sarah-pass-1", "isAdmin": "false", "vehicleIds": [str(car)]})
+        sarah = ((reply or {}).get("user") or {}).get("id")
+        check("an admin adds a person straight away, with a password and a car", status == 200 and reply.get("ok") and sarah, f"{status} {reply}")
+        status, reply = web("POST", "/Admin/AddUser", {"userName": "Sarah", "password": "whatever-1"})
+        check("a second person with the same name is refused", status == 400 and "already" in (reply or {}).get("error", ""), f"{status} {reply}")
+        sarah_token, reply = phone("sarah", "sarah-pass-1", "Sarah's iPhone")
+        sh = {"x-api-key": sarah_token or "", "Content-Type": "application/json"}
+        status, sync = srv.json("GET", "/api/app/sync", headers=sh)
+        check("the new person signs in on a phone and sees the car given to them", bool(sarah_token) and status == 200
+              and [v["id"] for v in sync.get("vehicles", [])] == [car] and sync["account"].get("owner") is False and sync["account"].get("admin") is False, f"{status} {str(sync)[:200]}")
+        status, sync = srv.json("GET", "/api/app/sync", headers=oh)
+        check("the owner's sync says it is the owner", status == 200 and sync["account"].get("owner") is True and sync["account"].get("admin") is True, str(sync.get("account")))
+        status, reply = web("POST", "/Admin/SetUserPassword", {"userId": str(sarah), "password": "new-sarah-pass"})
+        token, _ = phone("sarah", "new-sarah-pass", "Sarah's iPad")
+        check("an admin sets a new password and it works at once", status == 200 and bool(token), f"{status} {reply}")
+        status, reply = web("POST", "/Admin/SetUserVehicles", {"userId": str(sarah)})
+        status2, sync = srv.json("GET", "/api/app/sync", headers=sh)
+        check("taking a car away takes it off their phone", status == 200 and status2 == 200 and sync.get("vehicles") == [], f"{status} {str(sync)[:200]}")
+        web("POST", "/Admin/SetUserVehicles", {"userId": str(sarah), "vehicleIds": [str(car)]})
+        status, page = web("GET", "/Admin")
+        check("the admin page lists the person and their phones", status == 200 and "sarah" in page and ("Sarah&#x27;s iPhone" in page or "Sarah's iPhone" in page), str(status))
+        status, link = web("POST", "/Admin/LinkPhoneFor", {"userId": str(sarah), "device": "Sarah's Watch"})
+        linked = urllib.parse.parse_qs(urllib.parse.urlparse((link or {}).get("link", "x://x?")).query).get("token", [""])[0]
+        status2, sync = srv.json("GET", "/api/app/sync", headers={"x-api-key": linked})
+        check("an admin links a phone for someone: the code signs the app in as them", status == 200 and linked and status2 == 200 and sync["account"]["name"] != "", f"{status} {link}")
+        status, page = web("GET", "/Admin")
+        found = __import__("re").search(r'<script type="application/json" id="adminData">(.*?)</script>', page, __import__("re").S)
+        listed = json.loads(found.group(1)) if found else {"keys": []}
+        sarahs = [k["id"] for k in listed["keys"] if k["user"] == sarah and k["kind"] == "phone"]
+        revoked = sum(1 for kid in sarahs if web("POST", "/Admin/RevokeKey", {"keyId": str(kid)})[0] == 200)
+        status = answer("GET", "/api/app/sync", headers=sh)
+        status2 = answer("GET", "/api/app/sync", headers=oh)
+        check("removing a phone's key signs that phone out, and only that one", revoked == 3 and status in (401, 302) and status2 == 200, f"{revoked} keys, sync {status} / owner {status2}")
+        status, reply = web("POST", "/Admin/Invite", {"email": "brother@example.com", "send": "false"})
+        invite = (reply or {}).get("link", "")
+        status2, page = srv.request("GET", invite.replace(srv.base, "")) if invite.startswith(srv.base) else (0, b"")
+        check("an invite is a link to the sign-up page with the code filled in", status == 200 and "/Login/Registration?token=" in invite and status2 == 200
+              and reply["code"].encode() in page, f"{status} {reply}")
+        status, reply = web("POST", "/Admin/ServerAddress", {"address": "glovebox.example.com"})
+        stored = json.loads((secure / "data" / "config" / "serverConfig.json").read_text()) if (secure / "data" / "config" / "serverConfig.json").exists() else {}
+        check("the server address is saved as https://, beside the other server settings", status == 200 and reply.get("address") == "https://glovebox.example.com"
+              and stored.get("LUBELOGGER_DOMAIN") == "https://glovebox.example.com", f"{status} {reply} {stored}")
+        status, reply = web("POST", "/Admin/ServerAddress", {"address": "http://192.168.1.20:8080"})
+        check("a home-network address is accepted with a warning", status == 200 and "home network" in (reply.get("problem") or ""), f"{status} {reply}")
+        web("POST", "/Admin/ServerAddress", {"address": ""})
+        stored = json.loads((secure / "data" / "config" / "serverConfig.json").read_text())
+        check("clearing it removes only that setting", "LUBELOGGER_DOMAIN" not in stored, str(stored))
+        status, reply = web("POST", "/Admin/Registration", {"mode": "closed"})
+        status2, reply2 = web("POST", "/Admin/Invite", {"email": "cousin@example.com"})
+        check("with sign-up closed, invites are refused", status == 200 and status2 == 400, f"{status} {status2} {reply2}")
+        web("POST", "/Admin/Registration", {"mode": "invite"})
+
+        sarah_token, _ = phone("sarah", "new-sarah-pass", "Sarah's iPhone")
+        sh = {"x-api-key": sarah_token or "", "Content-Type": "application/json"}
+        web("POST", "/Canary/SetEnabled", {"enabled": "false"})
+        status, reply = srv.json("POST", f"/api/app/canary/setup?vehicleId={car}", body=b"{}", headers=oh)
+        status2, reply2 = srv.json("POST", f"/api/app/canary/setup?vehicleId={car}", body=b"{}", headers=sh)
+        check("with CANary off, setup says so, and only the owner may switch it on", status == 409 and reply.get("code") == "canary_off" and reply.get("canEnable") is True
+              and status2 == 409 and reply2.get("canEnable") is False, f"{status} {reply} / {status2} {reply2}")
+        status, _ = srv.json("POST", "/api/app/canary/enable", body=b"{}", headers=sh)
+        status2, reply2 = srv.json("POST", "/api/app/canary/enable", body=b"{}", headers=oh)
+        check("the owner switches CANary on from the phone; others can't", status == 403 and status2 == 200 and srv.request("GET", "/api/canary/hello", headers={"x-api-key": key2 or ""})[0] == 200,
+              f"{status} {status2} {reply2}")
+        status, setup = srv.json("POST", f"/api/app/canary/setup?vehicleId={car}", body=b"{}", headers=sh)
+        check("someone who can edit the car sets CANary up with a key of their own", status == 200 and bool(setup.get("apiKey")), f"{status} {setup}")
+
+        jar2 = __import__("http.cookiejar").cookiejar.CookieJar()
+        other = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar2))
+        other.open(urllib.request.Request(srv.base + "/Login/Login", data=urllib.parse.urlencode({"userName": "sarah", "password": "new-sarah-pass"}).encode(), method="POST"))
+        try:
+            code = other.open(urllib.request.Request(srv.base + "/Admin/AddUser", data=b"userName=x&password=12345678", method="POST")).status
+        except urllib.error.HTTPError as e:
+            code = e.code
+        check("someone who isn't an admin can't use the admin page", code == 403, str(code))
+        time.sleep(1)
+        status, page = web("GET", "/Admin#keys")
+        check("the admin page shows when each key was last used", status == 200 and "used just now" in page, str(status))
     finally:
         srv.stop()
 
