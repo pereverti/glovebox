@@ -44,7 +44,7 @@ Glovebox runs on the same code base and reads and writes exactly the same data, 
 - **Settings that make sense.** Grouped into Appearance, Vehicles, Notifications, Units, Costs, Records, Automation and About, and every change saves on its own.
 - **An admin page that does what it says.** Add your family with a password and the cars they see, or invite them by link; set a new password when someone forgets theirs; link someone's phone with a QR code; see every phone, CANary device and key with when it was last used, and sign one out; set the address phones use; back up. Anything that needs doing is listed at the top. See [Admin](docs/admin.md).
 - **No search.** The global search, garage search and per-table search are gone. Tag filters remain.
-- **Android and iPhone apps.** Your garage, what's due, notes and documents offline, quick add that works without signal, and CANary in the car over Bluetooth. The Android app is attached to every release; the iPhone app is in TestFlight. See [Phone apps](docs/apps.md).
+- **Mobile apps.** The Android and iPhone app projects are included in the source tree. This fork's CI publishes the Docker image only; mobile app distribution remains with the upstream project. See [Phone apps](docs/apps.md).
 - **An API that is the same on every server.** Everything Glovebox keeps about a car can be read and written under `/api/app` with real dates, numbers and flags, whatever language the server runs in; LubeLogger's `/api/vehicle` routes are all still there. See [Phone apps](docs/apps.md#the-full-api-records-vehicles-files).
 - **It tells you when the database is down** instead of showing an empty garage, and dates stay on the day you entered when the server's time zone changes.
 - **Engine health straight from the car** (optional, off until you switch it on). A [CANary](https://github.com/au12/CANary) device in the diagnostic port keeps the odometer current and uploads every drive; Glovebox turns them into a weekly report. See [CANary diagnostics](#canary-diagnostics).
@@ -60,18 +60,18 @@ Smaller fixes along the way:
 
 ## Install
 
-The image is published to GitHub Container Registry for `linux/amd64` and `linux/arm64`:
+The production image for this fork is published to GitHub Container Registry for `linux/amd64` and `linux/arm64`:
 
 ```
-ghcr.io/au12/glovebox:latest
+ghcr.io/pereverti/glovebox:latest
 ```
 
-`latest` is always the newest release; it never moves in between. To stay on one release, use its version instead, for example `ghcr.io/au12/glovebox:0.3.0`. Releases are listed on the [releases page](https://github.com/au12/glovebox/releases).
+The `custom` branch is the production branch. Every successful build triggered by a push to `custom` updates `latest`; it is not limited to versioned releases. Each build also gets a commit-specific tag, for example `ghcr.io/pereverti/glovebox:sha-9e3161e`. Use that tag to pin a specific build. This fork publishes Docker images but does not create versioned GitHub releases. Build and publication status is available in the [Build and publish workflow](https://github.com/pereverti/glovebox/actions/workflows/build.yml).
 
 ### Switching an existing LubeLogger container on Unraid
 
 1. On the Docker tab, click the LubeLogger icon and choose **Edit**.
-2. Change **Repository** from `ghcr.io/hargata/lubelogger:latest` to `ghcr.io/au12/glovebox:latest`.
+2. Change **Repository** from `ghcr.io/hargata/lubelogger:latest` to `ghcr.io/pereverti/glovebox:latest`.
 3. Leave every path, port and variable exactly as it is, then click **Apply**.
 
 Your database, photos, documents, translations and settings live in the mapped `/App/data` folder, and sign-in keys live in `/root/.aspnet/DataProtection-Keys`, so they carry over untouched. To go back, set the repository to `ghcr.io/hargata/lubelogger:latest` again. Notification settings and per-reminder heads-up values are extra fields that LubeLogger simply ignores.
@@ -83,7 +83,7 @@ If you want a safety net, make a backup from LubeLogger's Settings page before y
 Once Glovebox is listed in Community Apps, search for it on the **Apps** tab and click **Install**. Until then, save [`unraid/glovebox.xml`](unraid/glovebox.xml) to `/boot/config/plugins/dockerMan/templates-user/my-Glovebox.xml` on your flash drive, then pick **Glovebox** from the template list under **Docker > Add Container**:
 
 ```
-wget -O /boot/config/plugins/dockerMan/templates-user/my-Glovebox.xml https://raw.githubusercontent.com/au12/glovebox/main/unraid/glovebox.xml
+wget -O /boot/config/plugins/dockerMan/templates-user/my-Glovebox.xml https://raw.githubusercontent.com/pereverti/glovebox/custom/unraid/glovebox.xml
 ```
 
 New installs keep their data in `/mnt/user/appdata/glovebox`. Set **Disable account registration** to `true` (under Show more settings) if the server is reachable from the internet and you don't want a Create account page at all.
@@ -93,7 +93,7 @@ New installs keep their data in `/mnt/user/appdata/glovebox`. Set **Disable acco
 ```yaml
 services:
   app:
-    image: ghcr.io/au12/glovebox:latest
+    image: ghcr.io/pereverti/glovebox:latest
     restart: unless-stopped
     environment:
       - LANG=en_US.UTF-8
@@ -131,7 +131,7 @@ Every account sets up its own notifications. Tokens and passwords are stored on 
 
 ## CANary diagnostics
 
-> CANary is optional and **off by default**. Until the owner account turns it on under **Admin > CANary**, Glovebox shows no trace of it: no tab, no extra scripts, nothing in the data folder. If you ran the earlier `ghcr.io/au12/glovebox:canary` image, switch the container to `latest`; your data is picked up and the switch is already on.
+> CANary is optional and **off by default**. Until the owner account turns it on under **Admin > CANary**, Glovebox shows no trace of it: no tab, no extra scripts, nothing in the data folder. If you ran the earlier upstream project's CANary image, switch the container to `ghcr.io/pereverti/glovebox:latest`; your data is picked up and the switch is already on.
 
 [CANary](https://github.com/au12/CANary) is open firmware for the MeatPi WiCAN Pro, a small device that stays plugged into the car's OBD-II port. It watches the engine on every drive and, each time the car is back on your Wi-Fi, checks in with Glovebox. Every vehicle gets a **CANary** section under **Diagnostics**:
 
@@ -192,7 +192,7 @@ cd out && ./CarCareTracker
 
 or `docker build -t glovebox .`. Tests, the release steps and how the image is published are in [docs/development.md](docs/development.md).
 
-If the package page on GitHub shows the image as private after the first build, open **Package settings** and change its visibility to public so Unraid can pull it without signing in.
+The GHCR package for this fork is public, so Unraid and Docker can pull the image without GitHub credentials.
 
 ## More
 
