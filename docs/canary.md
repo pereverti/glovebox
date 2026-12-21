@@ -6,9 +6,31 @@ week of drives becomes a report. The device side is documented in the
 
 ## Switching it on
 
-CANary is off on every server until an admin turns it on under **Settings > Server > CANary diagnostics**. Reload the page afterwards; every vehicle then has a **CANary** section under **Diagnostics**.
+CANary is off on every server until the owner account turns it on under **Admin > CANary** (or from
+the phone, while setting a device up: the app offers **Switch CANary on** to the owner account). Every
+vehicle then has a **CANary** section under **Diagnostics**.
 
-![The CANary switch in Settings, Server](screenshots/desktop-canary-switch.jpg)
+![Admin, CANary: the switch and every device](screenshots/desktop-admin-canary.jpg)
+
+## Setting a device up
+
+With the Glovebox app, in the car with the ignition on: **Settings > CANary > Set up CANary**. The app
+finds CANary over Bluetooth, picks the car (by CANary's VIN when Glovebox knows it), gets a key for it
+from the server, gives CANary this server's address, the car and the key, and waits until Glovebox
+hears from it. See [Phone apps](apps.md). Without the app, the car's CANary settings on the web list the
+three values to enter on CANary's own page (**Device > Glovebox**) and make the key.
+
+Either way the device gets a key of its own, View + Edit, named "CANary · the car" and listed under
+**Admin > Phones & keys**. Setting it up again makes a new key and keeps the old one until the device
+checks in with the new one; then the old one is deleted, so a setup that didn't reach the device never
+leaves it without a working key. Which key each device uses, and where it came from, is kept in
+`data/canary/v<vehicle>/keys.json`; **Admin > CANary** shows it with when Glovebox last heard from the
+device, and warns about a device that checks in without a key once sign-in is on (it was set up while
+sign-in was off; set it up again from the app).
+
+The address the device uses is the one the phone is signed in with (or, set up by hand, **Admin >
+Server > Server address**). Use one that works away from home, so drives can come in through the phone
+on the road.
 
 While it is off:
 
@@ -29,7 +51,11 @@ Switching it off again hides everything and keeps every file. The choice is stor
    profile the device is using.
 3. If the profile is new, the device uploads it once.
 4. Each drive not yet on the server is uploaded in 64 KB pieces. An upload that is cut off
-   resumes where it stopped the next time.
+   resumes where it stopped the next time. Glovebox's check-in reply says `packed_uploads`, so
+   CANary 0.6 sends a drive over 32 KB packed: each reading's time written as the step from the one
+   before, then deflated, about a sixth of the bytes (a 22 MB road trip becomes under 4 MB, which
+   matters over the phone's Bluetooth link). Glovebox unpacks it and keeps it only if it gives back
+   the recording's exact size and CRC; otherwise it answers 422 and the device sends drives unpacked.
 5. When the last piece of a drive arrives, Glovebox compresses the log, analyses it, and sends a
    notification if something new turned up.
 
@@ -145,8 +171,23 @@ With CANary 0.2.0 or later on the device:
 
 - **The car's own tests.** The engine computer tests its catalytic converter, oxygen sensors, EGR
   and more while the car is driven. The device reads the results once a drive; the report lists the
-  newest of the week against their limits and marks a result that passes but sits within a tenth
-  of its range from a limit, which is often the first sign of wear.
+  newest of the week against their limits and marks a result that passes but sits near a limit,
+  which is often the first sign of wear. Only real limits count: a limit at the end of what the
+  result can hold (a count "allowed 0 to 65535") limits nothing, so such a result reads "no limit
+  set", and one with a single real limit reads "at most 500 ms" or "at least 100 %". Near means
+  within a tenth of the span between two real limits, or of the only one; one figure checked against
+  an upper and a lower limit in two results is judged against the window the two make. CANary 0.5
+  sends its own judgement; for results from older firmware Glovebox works it out the same way.
+- **Readings that never change.** A reading the profile marks `"moves"` (a temperature, a pressure,
+  boost) cannot sit on one exact figure for a whole drive. A check measuring it waits until it has
+  changed; if it never does, the report says "Not judged" and names the reading instead of giving a
+  verdict, because a dead sensor or an identifier that answers a constant is not evidence. A 2018
+  Tiguan's low-side fuel pressure read 0 on every drive and would otherwise be "critical" every time.
+- **Watched figures.** Some figures are worth following without a fair threshold to judge them by:
+  how many misfires each cylinder's counter added, the engine's estimate of fuel in the oil, the
+  battery's internal resistance, the oil wear since the oil service. A profile marks them `"watch"`;
+  the report lists them under **Watched**, each with its week-by-week trend, and they never count
+  among the checks. A watched count adds up over the week.
 - **Conditions when a fault was stored.** A stored engine code in the report has the freeze frame
   saved with it: engine speed, road speed, load, temperatures and fuel trims.
 - **Battery.** Two checks: the dip while starting, and the resting voltage after the car has stood
@@ -164,6 +205,11 @@ With CANary 0.2.0 or later on the device:
 - **Fill-ups.** When a drive starts with the tank 15 points or more fuller than the last one ended,
   the drive page says so, and the phone apps offer to add the fuel record (date and odometer filled
   in) until there is one within a day of it.
+- **The oil service reset on the dash.** Volkswagen's instrument cluster counts the oil's wear since
+  the oil service; resetting the service on the dash puts it back to 0. When a drive shows that
+  (between two drives, or during one with the ignition on at the workshop), the drive page says so,
+  and the phone apps offer to add the oil change as a service record (date and odometer filled in)
+  until there is a service record within ten days whose description mentions oil.
 - **For the mechanic.** A printable page per car (**For the mechanic** on the report): the VIN, trouble
   codes with what they mean, the conditions when they were stored and common causes, four weeks of
   findings, failed self-tests, the moments you marked, and the recent service and repairs.

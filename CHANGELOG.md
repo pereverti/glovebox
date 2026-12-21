@@ -1,5 +1,151 @@
 # Changelog
 
+## v0.10.0 — 2026-12-21
+
+More from the Tiguan's drives, for CANary 0.6: the oil change it had on Dec 19 is now something
+Glovebox notices, long drives arrive packed, and figures worth following get a list of their own.
+
+### Added
+- **The oil service reset on the dash is noticed.** Volkswagen's instrument cluster counts the oil's
+  wear since the oil service and goes back to 0 when the service is reset. A drive that shows the
+  drop gets a note on its page ("Oil service reset on the dash before this drive"), and both phone
+  apps offer to add the oil change as a service record, date and odometer filled in, until there is
+  a service record within ten days that mentions oil. It works on drives already recorded: the
+  Tiguan's counter went from 374 to 0 on Dec 19.
+- **Packed drive uploads.** The check-in reply tells CANary 0.6 it may send drives packed (each
+  reading's time as the step from the one before, deflated): about a sixth of the bytes, so a 22 MB
+  road trip arrives as under 4 MB, which matters most over the phone's Bluetooth link. Glovebox keeps
+  a packed drive only if it unpacks to the recording's exact size and CRC; otherwise it answers 422
+  and the device sends drives unpacked.
+- **Watched figures.** Figures followed without a verdict, each with its week-by-week trend, in a
+  list of their own on the report, the drive page and both apps: misfires counted per cylinder (the
+  week adds up), fuel in the oil, battery internal resistance, oil wear since the oil service, oil
+  pressure above 3000 rpm where the car reports it. They are not counted among the checks.
+- **New checks from CANary 0.6's profiles:** oil level against the engine's own minimum (the
+  Tiguan's sat about 15 mm below it before the Dec 19 oil change), battery charge at the start of a
+  drive from the car's battery monitor, and fuel pump effort. Their guide entries are in "What does
+  this mean?".
+- `known(x, fallback)` in profile expressions, the same as on the device.
+
+### Changed
+- The Android app's built-in CANary engine, profiles and device pages are CANary 0.6.0's, which
+  also packs the phone's own dongle drives for a Glovebox that takes them.
+- Drives are analysed again (analysis version 3) so the watched figures and the oil service
+  counter are there for drives already on the server.
+
+## v0.9.1 — 2026-12-21
+
+What a real car's first thirteen drives (a 2018 Tiguan on CANary 0.3 and 0.4) showed, fixed on the
+server and in the apps. Pairs with CANary 0.5.0, which fixes the device side.
+
+### Fixed
+- **A reading that never changes no longer gives a verdict.** A reading the vehicle profile marks
+  `"moves"` (a temperature, a pressure, boost) must change at least once during a drive before a check
+  measuring it counts, the same rule CANary 0.5 applies on the device. The Tiguan's low-side fuel
+  pressure read 0 kPa for every second of every drive (a dead identifier), which made every drive
+  "critical". The report now lists such a check as "Not judged" and names the reading.
+- **Drives dated 2110 are not believed.** CANary before 0.5 trusted a clock chip that had lost its
+  power. A drive whose own start time no clock could have given (before 2020, or days ahead) takes the
+  start the device sent with the upload (CANary 0.5 dates such drives once it learns the time), or
+  stays undated, instead of landing in the year 2110.
+- **Filler is not a trouble code.** "U3FFF" (FFFF in a control unit's list, on every drive of the
+  Tiguan, with the check engine light off) and "P0000" are left out, also from older drives.
+- **Self-tests "close to the limit" mean it.** Only real limits count: a limit at the end of what the
+  result can hold limits nothing, and one figure checked against an upper and a lower limit in two
+  results is judged against the window the two make. The Tiguan's 25 of 39 "close" results become 3. Results read "at
+  most 500 ms", "at least 100 %" or "no limit set" instead of "allowed 0 to 500" (report, mechanic
+  page, Android app).
+- Drives are analysed again with these rules (the analysis version goes to 2).
+
+### Added
+- **Fill-ups come with an amount.** When CANary counted the fuel used on every drive since the
+  fill-up before (CANary 0.5 reads the engine computer's own fuel rate), the apps offer the fill-up
+  with that amount filled in, in your volume unit, and say so in the note.
+- **Pre-ignition** in "What does this mean?": what to check first for CANary 0.5's new check, and
+  what the per-cylinder counters are.
+- The Android app's built-in CANary engine, profiles and device pages are CANary 0.5's: standard
+  readings from the engine, readings that never change not judged, fuel used per drive, the
+  Tiguan's corrected identifiers.
+
+## v0.9.0 — 2026-12-21
+
+Service goals and service types, from an idea by @dambry ([#14](https://github.com/au12/glovebox/pull/14)). Thank you!
+
+### Added
+- **Service goals.** Group reminders into one repeating job: the job (an oil change every 5,000 mi or 6 months) and its lines (oil filter, tire rotation, an engine air filter on its own 15,000 mi schedule). See [docs/goals.md](docs/goals.md).
+  - **Add a goal** on a vehicle's overview, from a starter (Oil change, Brake check, State inspection, Major service, in the car's miles, kilometres or hours), your own, or a repeating reminder you already have. Lines can be new or reminders the car already has. A new reminder's first due date counts from the last time the same job was logged on the car.
+  - **One row per job.** A line not due any sooner than its job shows inside the job's row on the overview, garage and report ("With it: Oil filter, Tire rotation"); a line due sooner keeps its own row, labelled with its job, so nothing that needs doing first is hidden. The Reminders tab still lists every reminder, marked.
+  - **Log it with a checklist.** The lines due with the job are ticked; ticked lines move on with it, unticked ones stay due, and the service record's notes say what was done and what wasn't. A **State inspection** goal notes points that failed, and they stay due until fixed.
+  - **One notification per job.** ntfy sends a job's lines with it ("With it: …") instead of one each; a muted job folds nothing.
+  - **Both phone apps** fold and tick the same lines, worked out on the phone for today, and log a goal offline (the record and the ticked lines wait in the outbox together). **Add a goal** and **Edit** open the web dialog inside the app.
+  - Goals live in `data/goals`, are part of the backup, and are ignored by LubeLogger: switching back keeps every reminder and record.
+- **Service types.** Description fields (service, repair, upgrade, reminder, plan, on the web and in both apps) suggest what was logged on the car lately, then a shared list of about 30 service names. **Settings > Records > Service types** adds your own; whoever added a name (or an admin) removes it, and admins can take built-in names off the list.
+- API: `/api/app/vehicles/{id}/goals` (list, make, change, delete, `starters`, `{goalId}/done`), `/api/app/catalog/services` and `/api/app/vehicles/{id}/suggestions`; the sync carries each reminder's goal, `serviceNames` and each car's `recentDescriptions`. See [docs/apps.md](docs/apps.md#service-goals-and-service-types).
+- `tools/goal-regression` holds the rules to account in every release build.
+
+## v0.8.1 — 2026-12-20
+
+The phone apps make it obvious that CANary already records the odometer, and read more plainly throughout.
+
+### Changed
+- **CANary's odometer is shown in the apps.** A car with CANary needs no OBD dongle: CANary reads the dash odometer and Glovebox writes it to the car each time it checks in. The apps now say so. The Android Drive tab shows CANary's last reading and when it was written, Settings > OBD dongle reads "Not needed: CANary reads the odometer", and the CANary page on both phones has an Odometer row (or says odometer records are switched off for the car on the web).
+- **The Android Drive tab works for a CANary car.** It shows CANary's status with an Open CANary button, its setup list asks for CANary or an OBD dongle (never both, and no longer for the car's Bluetooth, which is found by itself), and the dongle's readings and "Sent to Glovebox" appear only when there is a dongle.
+- **Plainer words everywhere.** What CANary is, in a sentence, at the start of setup; where a sign-in code comes from on the web; drives rather than trips; "Glovebox" rather than "LubeLogger" in the drive notifications, the activity log and the Drive tab; "In the car" for how the phone knows you're driving.
+
+## v0.8.0 — 2026-12-20
+
+A real admin page, and CANary that connects from the phone to the server without a dead end.
+
+### Fixed
+- **Setting CANary up from the phone failed for the owner account** with "Sign in to make a key for
+  CANary", although the phone was signed in: the server refused to make a key for the account made when
+  sign-in was turned on. It makes one now, for the owner account like anyone else.
+- **The account menu's Profile, Household and Log out did nothing** on the admin page and the advanced
+  server settings page (their code only loaded with the garage). They work on every page now.
+
+### Added
+- **Admin page** (the account menu, or Settings > Server), replacing LubeLogger's admin panel. See
+  [docs/admin.md](docs/admin.md).
+  - **Overview:** how the server is set up, and anything that needs doing, each with a button to the
+    fix: sign-in off, a CANary device without a key or not heard from in two weeks, a server address
+    that only works at home, someone who can't see any cars, invites waiting with no email set up.
+  - **People:** add a person straight away, with a password (or one made up for you), admin or not, and
+    the cars they see; then link their phone with a QR code so they type nothing. Or invite by link, so
+    they choose their own name and password; waiting invites can be copied, emailed again or cancelled.
+    Tap a person to change their name and email, admin, cars, password, phones and household, or delete
+    them.
+  - **Phones & keys:** every phone signed in to the app, every CANary device's key and every other key,
+    with whose it is and when it was last used (or that it hasn't been yet); remove one to sign it out. **Link a phone** and **Make a
+    key** for an integration. People who aren't admins find their own under **Phones & keys** in the
+    account menu.
+  - **CANary:** the switch, how to set a device up, and every device: when Glovebox last heard from it,
+    drives on file and waiting, space used, its pairing code, VIN and key, with **Remove its key**.
+  - **Sign-in** (owner account): require sign-in, change the owner account, who can join (people you
+    add or invite, anyone who asks by email, only people you add), single sign-on and session length.
+  - **Server** (owner account): the address phones and CANary use, with a warning when it only works at
+    home; backups, email, extra fields, translations, custom widgets, advanced server settings, and the
+    versions, database and time zone.
+- **CANary setup on the phone does it all and proves it worked** (both apps):
+  - The steps are find, connect, the car, Glovebox. The car is picked by CANary's VIN when Glovebox
+    knows it, or when there's only one; if CANary is in another car than the phone's, the app asks.
+  - If CANary is switched off on the server, the owner account switches it on from the phone; anyone
+    else is told whom to ask.
+  - The last step goes green only once Glovebox has heard from CANary. If it hasn't, the app says why in
+    plain words, from CANary's own last error (a refused key, an address that needs https, no
+    connection), with **Try again**.
+  - **Settings > CANary** shows both ends afterwards: where CANary sends, when Glovebox last heard from
+    it, drives waiting, any problem, with **Fix it** or **Check the connection**.
+- **CANary keys look after themselves.** A device's key is named after the car, kept per car with
+  where it came from, and replaced cleanly: setting a device up again keeps the old key until the device
+  checks in with the new one, then deletes the old one, so repeated setups don't pile up keys and a setup
+  that didn't reach the device can't strand it.
+- App routes `GET /api/app/canary/status`, `POST /api/app/canary/enable` and
+  `GET /api/app/canary/vehicle`; the sync tells the apps whether they're signed in as the owner or an
+  admin, and when the car's CANary last checked in. `POST /api/app/canary/setup` answers 409 with
+  `code: "canary_off"` and `canEnable` while CANary is off. See [docs/apps.md](docs/apps.md).
+- The car's CANary settings on the web lead with setting the device up from the app, show when Glovebox
+  last heard from it and which key it uses, and keep CANary's own page as the alternative.
+
 ## v0.7.1 — 2026-12-19
 
 Settings on both phones is easier to find your way around, and setting CANary up is a few guided

@@ -20,6 +20,8 @@ data class GarageData(
     val currency: String = "",
     val account: GAccount = GAccount(),
     val vehicles: List<GVehicle> = emptyList(),
+    /** The shared list of service names description fields suggest (Settings > Records > Service types; 0.9). */
+    val serviceNames: List<String> = emptyList(),
 ) {
     fun vehicle(id: Int): GVehicle? = vehicles.firstOrNull { it.id == id }
 
@@ -28,7 +30,7 @@ data class GarageData(
 
     /** Every car's pressing items in one list, soonest first: the garage's "Needs attention". */
     fun attention(limit: Int = 6): List<Pair<GVehicle, GDue>> =
-        vehicles.flatMap { v -> v.due.filter { it.status != DueStatus.OK }.map { v to it } }
+        vehicles.flatMap { v -> v.rows.filter { it.status != DueStatus.OK }.map { v to it } }
             .sortedWith(compareBy({ it.second.sortKey }, { it.second.description }))
             .take(limit)
 }
@@ -41,6 +43,10 @@ data class GAccount(
     /** The record kinds switched on in Settings > Vehicles on the web. Empty on a new server: then the app shows them all. */
     val sections: List<String> = emptyList(),
     val hideCosts: Boolean = false,
+    /** Signed in as the owner account: may switch CANary on for the server from the phone. */
+    val owner: Boolean = false,
+    /** An admin (or the owner): manages people, phones and keys on the web's Admin page. */
+    val admin: Boolean = false,
 ) {
     val canDelete: Boolean get() = "Delete" in permissions
     val canEdit: Boolean get() = "Edit" in permissions
@@ -65,6 +71,8 @@ data class GVehicle(
     val documents: List<GDocument>,
     /** Fill-ups CANary noticed that have no fuel record yet: the app offers to add them. */
     val fillUps: List<GFillUp> = emptyList(),
+    /** Service resets CANary saw that have no service record yet: the app offers to add them. */
+    val serviceResets: List<GServiceReset> = emptyList(),
     /** Safety recalls for the model and year (NHTSA), from Glovebox's last monthly check. */
     val recalls: List<GRecall> = emptyList(),
     /** What the web card shows on the plate: the licence plate, or the field chosen as the identifier. */
@@ -79,7 +87,11 @@ data class GVehicle(
     val history: List<GHistory> = emptyList(),
     val counts: Map<String, Int> = emptyMap(),
     val stats: GStats = GStats(),
+    /** What was logged on this car lately, most recent first: what its description fields suggest first (0.9). */
+    val recentDescriptions: List<String> = emptyList(),
 ) {
+    /** What's due as the web overview lists it: a service goal's lines folded into their job's row (Goals.nest). */
+    val rows: List<GDue> get() = Goals.nest(due)
     val name: String get() = listOf(if (year > 0) year.toString() else "", make, model).filter { it.isNotBlank() }.joinToString(" ").ifBlank { "Vehicle $id" }
     val title: String get() = listOf(make, model).filter { it.isNotBlank() }.joinToString(" ").ifBlank { "Vehicle $id" }
     val unit: String get() = if (usesHours) "h" else odometerUnit.ifBlank { "mi" }
@@ -115,12 +127,29 @@ data class GDue(
     val recurring: Boolean = false,
     val muted: Boolean = false,
     val tags: List<String> = emptyList(),
+    /** The service goal this reminder belongs to (0.9), as its job (no [goalParentId]) or one of its lines. */
+    val goalId: String? = null,
+    /** "service" or "inspection". */
+    val goalKind: String = "",
+    /** For a line: the job's reminder id. */
+    val goalParentId: Int? = null,
+    /** For a line shown on its own row: the job's name. */
+    val goalName: String = "",
+    /** For a job, after [Goals.nest]: every line, with whether it is due with the job and folded into its row. */
+    val goalLines: List<GoalLine> = emptyList(),
 ) {
+    val isGoalParent: Boolean get() = goalId != null && goalParentId == null
+    val isGoalLine: Boolean get() = goalId != null && goalParentId != null
+    /** The lines folded into this job's row. */
+    val nestedLines: List<GDue> get() = goalLines.filter { it.nested }.map { it.due }
     val hasDate: Boolean get() = dueDate != null
     val hasOdometer: Boolean get() = dueOdometer != null
     /** Lower is sooner: the same order as the web garage. */
     val sortKey: Double get() = status.rank * 1_000_000.0 + (estimatedDays ?: 99_999)
 }
+
+/** One line of a service goal, as its job's row and checklist show it. */
+data class GoalLine(val due: GDue, val dueWith: Boolean, val nested: Boolean)
 
 data class GFile(val name: String, val url: String, val kind: String = "") {
     /** A web link rather than a file kept on the Glovebox server. */
@@ -135,9 +164,19 @@ data class GFile(val name: String, val url: String, val kind: String = "") {
 
 data class GRecall(val campaign: String, val component: String, val summary: String, val remedy: String, val date: String, val parkIt: Boolean)
 
-data class GFillUp(val tripId: String, val date: String, val odometer: Int?, val from: Int, val to: Int)
+/** A service reset on the dash that CANary saw (Volkswagen's oil wear counter back to 0) with no service record yet. */
+data class GServiceReset(val tripId: String, val date: String, val odometer: Int?, val item: String, val name: String, val description: String)
 
-data class GCanaryDevice(val id: String, val name: String, val linkCode: String?, val firmware: String)
+data class GFillUp(val tripId: String, val date: String, val odometer: Int?, val from: Int, val to: Int,
+                   /** the engine computer's count of the fuel used since the fill-up before, in the person's volume unit */
+                   val estFuel: Double? = null, val estFuelUnit: String = "")
+
+/** The car's CANary device as Glovebox knows it. [seenAt]: unix seconds of its last check-in (0 from a server before 0.8). */
+/** [odometer] is the last reading CANary wrote to the car (the car's unit), at [odometerAt] (unix seconds); 0 for none yet. */
+data class GCanaryDevice(
+    val id: String, val name: String, val linkCode: String?, val firmware: String, val seenAt: Long = 0, val vin: String = "",
+    val odometer: Int = 0, val odometerAt: Long = 0, val recordsOdometer: Boolean = true,
+)
 
 data class GNote(val id: Int, val title: String, val text: String, val pinned: Boolean, val files: List<GFile>, val tags: List<String> = emptyList())
 
@@ -176,8 +215,11 @@ object GarageParser {
                 permissions = account.strings("permissions").toSet(),
                 sections = account.strings("sections"),
                 hideCosts = account.bool("hideCosts"),
+                owner = account.bool("owner"),
+                admin = account.bool("admin"),
             ),
             vehicles = (0 until vehicles.length()).mapNotNull { vehicles.optJSONObject(it) }.map(::vehicle).distinctBy { it.id },
+            serviceNames = root.strings("serviceNames").map { it.trim() }.filter { it.isNotEmpty() && it.length <= 120 }.distinctBy { it.lowercase() },
         )
     }
 
@@ -197,7 +239,9 @@ object GarageParser {
             canEdit = o.bool("canEdit"),
             canary = o.bool("canary"),
             canaryDevice = o.optJSONObject("canaryDevice")?.let { d ->
-                GCanaryDevice(d.str("id"), d.str("name"), d.str("linkCode").takeIf { it.length == 6 && it.all(Char::isDigit) }, d.str("firmware"))
+                GCanaryDevice(d.str("id"), d.str("name"), d.str("linkCode").takeIf { it.length == 6 && it.all(Char::isDigit) }, d.str("firmware"),
+                    d.optLong("seenAt", 0).coerceAtLeast(0), d.str("vin"),
+                    d.optInt("odometer", 0).coerceAtLeast(0), d.optLong("odometerAt", 0).coerceAtLeast(0), d.optBoolean("recordsOdometer", true))
             },
             due = o.objects("due").map(::due).distinctBy { it.id },
             notes = o.objects("notes").map { n ->
@@ -210,8 +254,12 @@ object GarageParser {
                 GRecall(r.str("campaign"), r.str("component"), r.str("summary"), r.str("remedy"), r.str("date"), r.bool("parkIt"))
             }.distinctBy { it.campaign },
             fillUps = o.objects("fillUps").map { f ->
-                GFillUp(f.str("tripId"), f.str("date"), f.intOrNull("odometer"), f.int("from"), f.int("to"))
+                GFillUp(f.str("tripId"), f.str("date"), f.intOrNull("odometer"), f.int("from"), f.int("to"),
+                    f.dblOrNull("estFuel")?.takeIf { it > 0 && it < 1000 }, f.str("estFuelUnit"))
             }.distinctBy { it.tripId },
+            serviceResets = o.objects("serviceResets").map { r ->
+                GServiceReset(r.str("tripId"), r.str("date"), r.intOrNull("odometer"), r.str("item"), r.str("name"), r.str("description"))
+            }.distinctBy { it.tripId + it.item },
             identifier = o.str("identifier"),
             tags = o.strings("tags"),
             electric = o.bool("electric"),
@@ -222,6 +270,7 @@ object GarageParser {
                 GHistory(h.str("kind"), h.int("id"), h.str("date"), h.int("odometer"), h.str("description"), h.dblOrNull("cost"), h.int("files"))
             },
             counts = counts.keys().asSequence().associateWith { counts.int(it).coerceAtLeast(0) },
+            recentDescriptions = o.strings("recentDescriptions").map { it.trim() }.filter { it.isNotEmpty() && it.length <= 120 }.distinctBy { it.lowercase() },
             stats = GStats(
                 fuelEconomy = stats.str("fuelEconomy"),
                 fuelEconomyUnit = stats.str("fuelEconomyUnit"),
@@ -254,6 +303,9 @@ object GarageParser {
             recurring = d.bool("recurring") || d.bool("isRecurring"),
             muted = d.bool("muted"),
             tags = d.strings("tags"),
+            goalId = d.str("goalId").takeIf { it.isNotBlank() },
+            goalKind = d.str("goalKind"),
+            goalParentId = d.intOrNull("goalParentId")?.takeIf { it > 0 },
         )
     }
 

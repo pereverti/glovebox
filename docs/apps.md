@@ -39,10 +39,18 @@ On top of that it has the **Garage** tab described above, and opens any other pa
 signed in. Records added offline wait on the phone, with their attachments, and go at the next sync.
 
 **Settings** is one short list: the account (tap for sync, sign-out and anything waiting to send),
-**This phone's car**, **CANary**, **OBD dongle**, **Trip detection**, **Odometer records**, keeping
-documents on the phone, **Permissions** and **Advanced**. Each row says where it stands and opens a
+**This phone's car**, **CANary**, **OBD dongle**, **In the car** (how the phone knows you're driving),
+**Odometer records**, keeping documents on the phone, **Permissions** and **Advanced**. Each row says where it stands and opens a
 page with the details. Anything that needs doing (a missing permission, records the server refused)
 shows at the top.
+
+**The odometer comes from one device, never two.** A car with CANary needs no OBD dongle: CANary
+reads the dash odometer and Glovebox writes one odometer record a day from its check-ins. The apps
+say so: the **Drive** tab shows CANary's last reading with when it was written, **OBD dongle** reads
+"Not needed: CANary reads the odometer", and Settings > CANary has an **Odometer** row (or says the
+car's odometer records are switched off on the web). A car without CANary uses an OBD dongle, and
+the Drive tab shows the dongle's reading and what was sent to Glovebox. The Drive tab's setup list
+asks for one or the other, never both.
 
 **CANary on the phone.** With **Run CANary's checks on the phone** switched on (Settings > OBD dongle;
 shown when CANary is on in Glovebox), the app runs CANary's own engine, the same C
@@ -57,14 +65,31 @@ The engine is copied in from au12/CANary by `apps/android/tools/sync-canary.sh` 
 GPL-3.0, so an APK that contains it is GPL-3.0 as a whole.
 
 **CANary in the car over Bluetooth.** With a WiCAN Pro running CANary 0.3.0 or later, **Settings >
-CANary** walks through setting it up, in the car with the ignition on: choose the car, find CANary,
-connect, and send drives to Glovebox. Connecting needs no code for the first phone on CANary 0.4 and
-later (within 15 minutes of CANary starting, while no phone is paired); otherwise the code comes from
-Glovebox (CANary sends it with every check-in, and Glovebox gives it only to people who can edit that
-car), or is typed in from CANary's **Device > Phone app** page. Once connected, the app gives CANary
-this server's address, the car and a key of its own (`POST /api/app/canary/setup`), sets its clock and
-asks it to check in, so nothing has to be typed into CANary's own page. CANary's home Wi-Fi can be
-added from the same page. After that the app connects only while the phone is on the
+CANary** sets it up in four steps, in the car with the ignition on, and mostly by itself:
+
+1. **Find CANary** over Bluetooth.
+2. **Connect.** No code for the first phone on CANary 0.4 and later (within 15 minutes of CANary
+   starting, while no phone is paired). Otherwise the code comes from Glovebox (CANary sends it with
+   every check-in; Glovebox gives it to people who can edit that car, and shows it under Admin >
+   CANary), or from CANary's **Device > Phone app** page.
+3. **The car.** Picked by itself when Glovebox already knows CANary's VIN (from an earlier check-in,
+   or a VIN in the car's plate or an extra field), or when there is only one car; otherwise chosen
+   from a list. If CANary turns out to be in a different car than this phone's, the app asks which.
+4. **Send drives to Glovebox.** The app gets a key of its own for CANary from the server
+   (`POST /api/app/canary/setup`), gives CANary this server's address, the car and the key, sets its
+   clock and asks it to check in, then waits until Glovebox says it heard from CANary
+   (`GET /api/app/canary/status`). The step goes green only then. If CANary is switched off on the
+   server and you're signed in as the owner account, **Switch CANary on** does it from the phone
+   (`POST /api/app/canary/enable`); anyone else is told to ask the owner. If Glovebox doesn't hear
+   from CANary, the app says why in plain words, from CANary's own last error (a refused key, an
+   address that needs https, no connection), with **Try again**.
+
+Nothing has to be typed into CANary's own page. Once set up, **Settings > CANary** shows how it stands
+at both ends: where CANary sends its drives, when Glovebox last heard from it, drives waiting to send,
+and any problem, with **Fix it** (a new key and the settings again, then the same check) or **Check
+the connection**. CANary's home Wi-Fi can be added from the same page.
+
+After that the app connects only while the phone is on the
 car's Bluetooth or CANary's pages are open in the app, and lets go a few minutes after you leave, or
 as soon as CANary has finished sending its drive through the phone. Over the link:
 
@@ -138,11 +163,17 @@ the `APPLE_*` secrets are set (the same as Tidepool's). Nothing here has been ru
 
 - **With a user name and password:** enter the server's address and your sign-in in the app. On a
   server without sign-in, the address is enough.
-- **With OpenID, or without typing a password:** in the web app open your account, **API Keys**,
-  **Link a phone**, name the phone, and scan the code with the app. The code is shown once.
+- **With OpenID, or without typing a password:** on the web, open **Admin > Phones & keys > Link a
+  phone** (or **Phones & keys** in your account menu if you aren't an admin), name the phone, and scan
+  the code with the app. The code is shown once. On the phone itself, **Open in the Glovebox app** does
+  the same without the camera.
+- **For someone else:** an admin opens them under **Admin > People** and taps **Link a phone**: their
+  app signs in as them with a token of their own, no password needed. Adding a person offers it straight
+  away.
 
-Each phone gets a token of its own, listed with your API keys as `Glovebox app · <phone>`. Delete it
-there to sign out a lost phone. Signing out in the app deletes it too. Tokens are ordinary
+Each phone gets a token of its own, `Glovebox app · <phone>`, listed under **Admin > Phones & keys**
+with when it was last used. Remove it there to sign out a lost phone. Signing out in the app deletes it
+too. Tokens are ordinary
 LubeLogger API keys with view and edit rights, stored in the same table, so they survive a switch
 between Glovebox and LubeLogger images (LubeLogger simply doesn't use the app routes below).
 
@@ -158,7 +189,10 @@ All routes take the token in the `x-api-key` header.
 | `POST /api/app/signout` | Deletes the token it was called with. |
 | `GET /api/app/sync?version=` | Everything kept offline, in one reply: who is signed in and what the token may do (`account`), the server's language and currency, and the vehicles you can see (not sold), each with its photo, plate, odometer and the day of that reading, its usual pace, what's due in the web garage's order (soonest first, with the same status, gauge and heads-up as the web), notes, the documents on every kind of record, recent history, how many records of each kind, and the figures at a glance (fuel economy, costs). `version` changes whenever any of it does; pass the last one and an unchanged reply is just `{"version", "unchanged": true}`. |
 | `GET /api/app/canary?vehicleId=&week=` | A vehicle's CANary week as data: findings with their sentence, causes and what to check first; trouble codes with their meaning and stored conditions; the car's own tests; the device's last check-in, battery and service counters. 404 while CANary is off. |
-| `POST /api/app/canary/setup?vehicleId=` | What a CANary device needs to send this car's check-ins and drives here: `{"ok", "vehicleId", "vehicleName", "odometerUnit", "apiKey"}`. `apiKey` is a new key (View + Edit, named "CANary vehicle N" like the one the web page makes) on a server with a login, `null` without one. The app passes it to CANary over Bluetooth. Needs Edit on the car; 404 while CANary is off. From 0.7.1. |
+| `POST /api/app/canary/setup?vehicleId=` | What a CANary device needs to send this car's check-ins and drives here: `{"ok", "vehicleId", "vehicleName", "odometerUnit", "apiKey", "serverTime", "serverUrl"}`. `apiKey` is a new key (View + Edit, named "CANary · the car", owned by whoever sets it up, the owner account included) on a server with a login, `null` without one; the device's older keys are deleted once it checks in with this one. The app passes it to CANary over Bluetooth. Needs Edit on the car. While CANary is off: 409 `{"code": "canary_off", "canEnable"}`. From 0.7.1; 0.7.1 refused the owner account and answered 404 while off. |
+| `GET /api/app/canary/status?vehicleId=` | The server's side of a car's CANary: `enabled`, `canEnable` (the owner account may switch it on), `auth`, `serverTime`, `serverUrl`, the device (`seenAt` in unix seconds, `checkins`, `drives`, `pendingTrips`, `firmware`, `vin`, `linkCode` for editors, `odometer` and `odometerAt` for the last odometer CANary wrote to the car, `recordsOdometer`), the key it uses (`name`, `owner`, `via`, `inUse`) and `keyless` (it checks in without a key). From 0.8. |
+| `POST /api/app/canary/enable` | Switches CANary on for the server. The owner account only (403 otherwise). From 0.8. |
+| `GET /api/app/canary/vehicle?vin=` | Which of your cars a VIN belongs to: the one whose CANary reported it, or one with it in the plate or an extra field. `{"vehicleId", "vehicleName"}`, or `vehicleId: null`. From 0.8. |
 | `GET /api/app/guide` | The "What does this mean?" guide, with an ETag so an unchanged copy isn't downloaded again. |
 | `GET /api/app/web?to=/path` | Opens a page of the web app inside the app: sets the normal sign-in cookie for the token's user and redirects to the page. Only app tokens, only pages of this server. |
 
@@ -228,3 +262,29 @@ From 0.6 the apps add records through these routes. Before that they used `/api/
 on a server whose language writes decimals with a comma (German, French and many others) a cost of
 41.07 typed in the app was stored as 4107. The apps still fall back to the old routes on a server
 older than 0.6.
+
+## Service goals and service types
+
+From 0.9 (what they are: [goals.md](goals.md)). Same rules as above: typed, `{ok, error}`, a goal only
+through its own car.
+
+| Route | What it does |
+| --- | --- |
+| `GET /api/app/vehicles/{id}/goals/starters` | The built-in starters (`oil`, `brakes`, `inspection`, `major`, `custom`) with their schedules in the car's unit (`unit`: `mi`, `km` or `h`), names in your language and suggested lines. |
+| `GET /api/app/vehicles/{id}/goals` | The car's goals. Each: `id`, `kind` (`service` or `inspection`), `starter`, `name` (the job's reminder), `parentReminderId`, `every` (`{"distance", "months"}`), `due` (status, dates, `sortKey`), `broken` (its job's reminder was deleted) and `lines`, each with `reminderId`, `name`, `every`, `due`, `dueWithParent` (ticked when the job is logged) and `nested` (shown inside the job's row). |
+| `GET /api/app/vehicles/{id}/goals/{goalId}` | One goal. |
+| `POST /api/app/vehicles/{id}/goals` | Makes a goal. `{"starter": "oil"}` alone takes the starter's name, schedule and suggested lines. Or `{"name", "every": {"distance": 5000, "months": 6}, "kind", "lines": [...]}`, or `{"parentReminderId": 12, "lines": [...]}` to start from a repeating reminder you already have. A line is `{"reminderId": 7}` (an existing reminder) or `{"name": "Oil filter", "every": {...}}` (`every` left out: the job's schedule). Optional `"firstDue": {"date", "odometer"}` for a new job. 201 with the goal; 409 when a reminder is already in a goal. |
+| `PUT /api/app/vehicles/{id}/goals/{goalId}` | `{"kind", "lines": [reminder ids], "add": [new lines]}`, each optional. `lines` is the full list of existing reminders that stay; one left out stays as an ordinary reminder. |
+| `DELETE /api/app/vehicles/{id}/goals/{goalId}?reminders=keep` | Deletes the goal and keeps its reminders. `reminders=delete` deletes them too and needs the Delete permission (403 for a phone's token). |
+| `POST /api/app/vehicles/{id}/goals/{goalId}/done` | Logs the job: one service record named after the goal, through the same path as `POST /records/service`, with which lines were done in its notes; then the job and the lines done move on, counted from the record's date and odometer. `{"lines": [ids done]}` (left out: the lines due with the job), plus any service field (`date`, `odometer`, `cost`, `notes`, `tags`, `files`, `extraFields`; default today, the car's latest odometer and 0). Answers 201 with `record`, `moved`, `notMoved` and the goal. |
+| `GET /api/app/catalog/services` | The shared list of service names: `items` with `name` (to show), `key` (to remove it by), `builtIn`, `hidden` (admins see built-ins taken off the list) and `canRemove`; `canManageBuiltIns`. |
+| `POST /api/app/catalog/services` | `{"name"}` adds a name (needs Edit; 409 if it's there). An admin sending a hidden built-in's name brings it back. |
+| `DELETE /api/app/catalog/services?name=` | Removes a name you added (an admin: anyone's), or takes a built-in off the list (admins). |
+| `GET /api/app/vehicles/{id}/suggestions` | What the car's description fields suggest: `recent` (what was logged on it lately) and `names` (those, then the list, without repeats). |
+
+The sync carries them for offline use: each item in a car's `due` has `goalId`, `goalKind` and, for a
+line, `goalParentId` (every reminder keeps its own row there; the apps fold lines into their job, the
+same rules as the web: `Due.kt`, `Due.swift`, `Logic/Goals/GoalNesting.cs`). Each car has
+`recentDescriptions`, and the reply has `serviceNames`. Reminders under `/records/reminder` carry
+`goalId` and `goalParentId` too. The apps log a goal by adding the service record and moving the job and
+the ticked lines on with `/reminders/{id}/done`, so it also works from the outbox.

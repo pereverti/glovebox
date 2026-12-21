@@ -253,6 +253,7 @@ static bool parse_source(cn_profile *p, cn_signal *s, const cJSON *j, cn_source 
     out->len = (uint8_t)cn_clamp_int(jnum(j, "len", 8), 0, 64);
     out->sign = jbool(j, "sign", false);
     out->lsb = jbool(j, "lsb", false);
+    out->full = jbool(j, "full", false);
     out->req = -1;
     if (out->div == 0) out->div = 1;
     const char *v;
@@ -315,6 +316,23 @@ bad:
 }
 
 static char *dupstr(const char *s) { return s ? strdup(s) : NULL; }
+
+/* A check measuring a reading marked "moves" waits until that reading has changed during the drive:
+ * a sensor stuck on one figure (or an identifier that answers with a constant) must not produce a
+ * verdict. Only readings the value refers to directly count, so Glovebox can do the same from a recording. */
+typedef struct {
+    cn_profile *p;
+    cn_monitor *m;
+} moves_ctx;
+
+static void note_moves_in(void *ctx, int var)
+{
+    moves_ctx *c = ctx;
+    if (var < 0 || var >= c->p->nsignals || !c->p->signals[var].moves) return;
+    for (int i = 0; i < c->m->nmv; i++)
+        if (c->m->mv[i] == var) return;
+    if (c->m->nmv < (int)(sizeof(c->m->mv) / sizeof(c->m->mv[0]))) c->m->mv[c->m->nmv++] = (int16_t)var;
+}
 
 static bool build(cn_profile *p, const cJSON *doc, char *err, size_t err_len)
 {
@@ -400,10 +418,12 @@ static bool build(cn_profile *p, const cJSON *doc, char *err, size_t err_len)
         if (cJSON_IsObject(svc) && jstr(svc, "item")) {
             cn_strlcpy(s->service, jstr(svc, "item"), sizeof(s->service));
             cn_strlcpy(s->service_name, jstr(svc, "name") ? jstr(svc, "name") : jstr(svc, "item"), sizeof(s->service_name));
-            s->service_measures = jstr(svc, "measures") && !strcmp(jstr(svc, "measures"), "days") ? 2 : 1;
+            const char *ms = jstr(svc, "measures");
+            s->service_measures = ms && !strcmp(ms, "days") ? 2 : ms && !strcmp(ms, "since") ? 3 : 1;
         }
         const cJSON *ver = cJSON_GetObjectItemCaseSensitive(it, "verified");
         s->verified = cJSON_IsArray(ver) && cJSON_GetArraySize(ver) > 0;
+        s->moves = jbool(it, "moves", false) && s->log; /* only recorded readings: Glovebox judges from the recording */
         s->active = -1;
         const cJSON *lo = cJSON_GetObjectItemCaseSensitive(it, "min"), *hi = cJSON_GetObjectItemCaseSensitive(it, "max");
         if (cJSON_IsNumber(lo) || cJSON_IsNumber(hi)) {
@@ -465,6 +485,7 @@ static bool build(cn_profile *p, const cJSON *doc, char *err, size_t err_len)
         m->settle_s = (float)fmin(fmax(jnum(it, "settle_s", 0), 0), 86400);
         m->ok_text = dupstr(jstr(it, "ok"));
         m->needs = dupstr(jstr(it, "needs"));
+        m->watch = jbool(it, "watch", false);
         m->rng = cn_fnv1a(id, strlen(id), 0) | 1u;
         const cJSON *low = cJSON_GetObjectItemCaseSensitive(it, "low");
         m->two_sided = cJSON_IsObject(low);
@@ -515,6 +536,11 @@ static bool build(cn_profile *p, const cJSON *doc, char *err, size_t err_len)
         }
         if (!m->enabled) cn_strlcpy(m->why_disabled, e2, sizeof(m->why_disabled));
         m->status = CN_SEV_NODATA;
+        m->stuck_sig = -1;
+        if (m->value) {
+            moves_ctx mc = {p, m};
+            cn_expr_vars(m->value, note_moves_in, &mc);
+        }
     }
     return true;
 }

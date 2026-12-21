@@ -32,11 +32,13 @@ namespace CarCareTracker.Controllers
         private readonly IServiceRecordDataAccess _service;
         private readonly ICollisionRecordDataAccess _repairs;
         private readonly CanaryRecalls _recalls;
+        private readonly CanaryKeys _keys;
 
         public CanaryController(CanaryStore store, CanaryReportBuilder reports, CanaryCodeBook codeBook, CanaryGuide guide, ICanaryLogic logic,
             IVehicleDataAccess vehicles, IUserLogic userLogic, IConfigHelper config, ILogger<CanaryController> logger,
-            IServiceRecordDataAccess service, ICollisionRecordDataAccess repairs, CanaryRecalls recalls)
+            IServiceRecordDataAccess service, ICollisionRecordDataAccess repairs, CanaryRecalls recalls, CanaryKeys keys)
         {
+            _keys = keys;
             _recalls = recalls;
             _service = service;
             _repairs = repairs;
@@ -145,12 +147,24 @@ namespace CarCareTracker.Controllers
                     return Refuse("check-in is not valid JSON");
                 }
                 var result = _logic.Checkin(vehicleId, doc.RootElement, User, GetUserID());
+                try
+                {
+                    /* which key the device used: its older keys go once it has moved on to a new one */
+                    string key = Request.Headers["x-api-key"].ToString();
+                    _keys.Used(vehicleId, string.IsNullOrWhiteSpace(key) ? Request.Query["apiKey"].ToString() : key);
+                }
+                catch (Exception ex) when (!Middleware.DataStoreGuard.IsDataStoreFailure(ex))
+                {
+                    _logger.LogWarning($"CANary: the key of vehicle {vehicleId}'s device could not be noted: {ex.Message}");
+                }
                 var reply = new Dictionary<string, object>
                 {
                     ["ok"] = true,
                     ["have_profile"] = result.HaveProfile,
                     ["time"] = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-                    ["odometer"] = new Dictionary<string, object> { ["recorded"] = result.OdometerRecorded, ["value"] = result.OdometerValue, ["unit"] = result.OdometerUnit }
+                    ["odometer"] = new Dictionary<string, object> { ["recorded"] = result.OdometerRecorded, ["value"] = result.OdometerValue, ["unit"] = result.OdometerUnit },
+                    /* drives may come packed (CANary 0.6): about a sixth of the bytes, see CanaryStore.Unpack */
+                    ["packed_uploads"] = 1
                 };
                 /* A server with a real time zone (TZ set) tells the device today's offset, so the device
                    follows daylight saving time. A server on plain UTC says nothing and the device keeps its own. */
@@ -196,7 +210,7 @@ namespace CarCareTracker.Controllers
         [TypeFilter(typeof(CollaboratorFilter), Arguments = new object[] { false, true, HouseholdPermission.Edit })]
         [HttpGet]
         [Route("/api/canary/trips/{id}/status")]
-        public IActionResult TripStatus(int vehicleId, string id)
+        public IActionResult TripStatus(int vehicleId, string id, string? enc = null)
         {
             if (!CanaryStore.ValidTripId(id))
             {
@@ -206,7 +220,7 @@ namespace CarCareTracker.Controllers
             {
                 return Refuse("no such vehicle", 404);
             }
-            var (received, complete) = _store.UploadStatus(vehicleId, id);
+            var (received, complete) = _store.UploadStatus(vehicleId, id, enc == "cnz");
             return Reply(new Dictionary<string, object> { ["ok"] = true, ["received"] = received, ["complete"] = complete });
         }
 
@@ -215,7 +229,8 @@ namespace CarCareTracker.Controllers
         [TypeFilter(typeof(CollaboratorFilter), Arguments = new object[] { false, true, HouseholdPermission.Edit })]
         [HttpPost]
         [Route("/api/canary/trips/{id}/chunk")]
-        public async Task<IActionResult> TripChunk(int vehicleId, string id, long offset, long total, string? crc, long start = 0)
+        public async Task<IActionResult> TripChunk(int vehicleId, string id, long offset, long total, string? crc, long start = 0,
+            string? enc = null, long rawsize = 0, string? rawcrc = null)
         {
             if (!CanaryStore.ValidTripId(id))
             {
@@ -239,7 +254,13 @@ namespace CarCareTracker.Controllers
             CanaryStore.ChunkResult result;
             try
             {
-                result = _store.AppendChunk(vehicleId, id, offset, total, checksum, buffer.ToArray(), start);
+                bool packed = enc == "cnz";
+                uint.TryParse(rawcrc, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out uint rawChecksum);
+                if (enc != null && !packed)
+                {
+                    return Refuse("unknown encoding", 400);
+                }
+                result = _store.AppendChunk(vehicleId, id, offset, total, checksum, buffer.ToArray(), start, packed, rawsize, rawChecksum);
             }
             catch (IOException ex)
             {
@@ -248,7 +269,11 @@ namespace CarCareTracker.Controllers
             }
             if (result.Error != null)
             {
-                return Reply(new Dictionary<string, object> { ["ok"] = false, ["error"] = result.Error, ["received"] = result.Received }, 400);
+                if (result.Unpacked422)
+                {
+                    _logger.LogWarning($"CANary: drive {id} arrived packed but did not unpack to the recording; the device sends it unpacked next");
+                }
+                return Reply(new Dictionary<string, object> { ["ok"] = false, ["error"] = result.Error, ["received"] = result.Received }, result.Unpacked422 ? 422 : 400);
             }
             if (result.Trip != null)
             {
@@ -305,7 +330,9 @@ namespace CarCareTracker.Controllers
                 Guide = _guide,
                 Clock = _reports.ClockFor(vehicleId),
                 AuthEnabled = _config.GetServerAuthEnabled(),
-                ServerUrl = $"{Request.Scheme}://{Request.Host}{Request.PathBase}",
+                ServerUrl = PublicUrl(),
+                CurrentKey = CanEdit(vehicleId) ? _keys.Current(vehicleId) : null,
+                KeyState = CanEdit(vehicleId) ? _keys.State(vehicleId) : null,
                 CanEdit = CanEdit(vehicleId),
                 OdometerUnit = _logic.OdometerUnit(vehicleId, User),
                 TripCount = trips.Count,
@@ -457,6 +484,7 @@ namespace CarCareTracker.Controllers
                 CodeBook = _codeBook,
                 Guide = _guide,
                 When = _reports.ClockFor(vehicleId).TripTime(trip),
+                ServiceResets = CanaryServiceResets.Find(_store.TripsSnapshot(vehicleId)).Where(r => r.TripId == trip.Id).ToList(),
                 HasRaw = _store.HasRaw(vehicleId, tripId),
                 CanEdit = CanEdit(vehicleId)
             };
@@ -580,7 +608,10 @@ namespace CarCareTracker.Controllers
             return Json(OperationResponse.Succeed(mute ? "This check is no longer reported" : "This check is reported again"));
         }
 
-        /// <summary>Creates an API key for the device and shows it once.</summary>
+        /// <summary>
+        /// Creates a key for the device and shows it once (the web page's way; the phone app does this by itself).
+        /// The device's older keys are deleted once it checks in with this one.
+        /// </summary>
         [TypeFilter(typeof(CollaboratorFilter), Arguments = new object[] { false, true, HouseholdPermission.Edit })]
         [HttpPost]
         public IActionResult CreateKey(int vehicleId)
@@ -589,13 +620,17 @@ namespace CarCareTracker.Controllers
             {
                 return Json(OperationResponse.Failed("This Glovebox has no login, so the device needs no key."));
             }
-            var existing = _userLogic.GetAPIKeysByUserId(GetUserID()).Select(x => x.Name).ToHashSet();
-            string name = $"CANary vehicle {vehicleId}";
-            for (int n = 2; existing.Contains(name); n++)
-            {
-                name = $"CANary vehicle {vehicleId} ({n})";
-            }
-            return Json(_userLogic.CreateAPIKey(GetUserID(), name, new List<HouseholdPermission> { HouseholdPermission.View, HouseholdPermission.Edit }));
+            var issued = _keys.Issue(vehicleId, _vehicles.GetVehicleById(vehicleId), GetUserID(), "web page");
+            return Json(issued == null
+                ? OperationResponse.Failed("A key could not be made.")
+                : OperationResponse.Succeed("Key created", new { apiKey = issued.Value.Key, name = issued.Value.Record.Name }));
+        }
+
+        /// <summary>The address phones and devices reach this server at: the configured server URL, else this request's.</summary>
+        private string PublicUrl()
+        {
+            string domain = _config.GetServerDomain();
+            return !string.IsNullOrWhiteSpace(domain) ? domain.TrimEnd('/') : $"{Request.Scheme}://{Request.Host}{Request.PathBase}";
         }
 
         [TypeFilter(typeof(CollaboratorFilter), Arguments = new object[] { false, true, HouseholdPermission.Delete })]

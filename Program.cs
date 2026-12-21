@@ -110,6 +110,9 @@ builder.Services.AddSingleton<IConfigHelper, ConfigHelper>();
 builder.Services.AddSingleton<ITranslationHelper, TranslationHelper>();
 builder.Services.AddSingleton<IMailHelper, MailHelper>();
 builder.Services.AddSingleton<IGloveboxHelper, GloveboxHelper>();
+//Glovebox: service goals (which reminders make one job; data/goals) and the shared list of service names (data/catalog)
+builder.Services.AddSingleton(sp => new GoalStore(Path.Combine(builder.Environment.ContentRootPath, "data", "goals"), sp.GetRequiredService<ILogger<GoalStore>>()));
+builder.Services.AddSingleton<IServiceCatalog>(sp => new ServiceCatalog(Path.Combine(builder.Environment.ContentRootPath, "data", "catalog"), sp.GetRequiredService<ILogger<ServiceCatalog>>()));
 
 //configure logic
 builder.Services.AddSingleton<ILoginLogic, LoginLogic>();
@@ -138,6 +141,10 @@ builder.Services.AddSingleton(new CarCareTracker.Canary.CanaryCodeBook(Path.Comb
 builder.Services.AddSingleton(new CarCareTracker.Canary.CanaryGuide(Path.Combine(builder.Environment.WebRootPath, "defaults", "canary_guide.json")));
 builder.Services.AddSingleton(sp => new CarCareTracker.Canary.CanaryRecalls(Path.Combine(builder.Environment.ContentRootPath, "data", "canary"), sp.GetRequiredService<IHttpClientFactory>()));
 builder.Services.AddSingleton<ICanaryLogic, CanaryLogic>();
+//Glovebox: the keys CANary devices use, and when each API key was last used (both shown on the admin page).
+builder.Services.AddSingleton<CanaryKeys>();
+builder.Services.AddSingleton(sp => new CarCareTracker.Middleware.KeyActivity(Path.Combine(builder.Environment.ContentRootPath, "data"),
+    sp.GetRequiredService<IApiKeyRecordDataAccess>(), sp.GetRequiredService<ILogger<CarCareTracker.Middleware.KeyActivity>>()));
 builder.Services.AddHostedService<CanaryWorker>();
 //Glovebox: per-vehicle indexes for PostgreSQL (LiteDB gets them when the file is opened).
 builder.Services.AddHostedService<StorageStartup>();
@@ -188,6 +195,8 @@ app.UseWhen(
 );
 
 app.UseRouting();
+//Glovebox: notes when each API key was last used (Admin > Phones & keys).
+app.UseMiddleware<CarCareTracker.Middleware.KeyActivityMiddleware>();
 
 app.UseAuthorization();
 

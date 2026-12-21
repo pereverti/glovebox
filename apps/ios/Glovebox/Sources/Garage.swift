@@ -15,6 +15,8 @@ struct GarageData {
     var currency = ""
     var account = GAccount()
     var vehicles: [GVehicle] = []
+    /// The shared list of service names description fields suggest (Settings > Records > Service types; 0.9).
+    var serviceNames: [String] = []
 
     func vehicle(_ id: Int) -> GVehicle? { vehicles.first { $0.id == id } }
 
@@ -23,7 +25,7 @@ struct GarageData {
 
     /// Every car's pressing items in one list, soonest first: the garage's "Needs attention".
     func attention(limit: Int = 6) -> [(vehicle: GVehicle, due: GDue)] {
-        let all = vehicles.flatMap { v in v.due.filter { $0.status != .ok }.map { (vehicle: v, due: $0) } }
+        let all = vehicles.flatMap { v in v.rows.filter { $0.status != .ok }.map { (vehicle: v, due: $0) } }
         return Array(all.sorted { a, b in a.due.sortKey != b.due.sortKey ? a.due.sortKey < b.due.sortKey : a.due.description < b.due.description }.prefix(limit))
     }
 
@@ -49,6 +51,10 @@ struct GAccount {
     /// The record kinds switched on in Settings > Vehicles on the web. Empty on a new server: then the app shows them all.
     var sections: [String] = []
     var hideCosts = false
+    /// Signed in as the owner account: may switch CANary on for the server from the phone.
+    var owner = false
+    /// An admin (or the owner): manages people, phones and keys on the web's Admin page.
+    var admin = false
     var canEdit: Bool { permissions.contains("Edit") }
     var canDelete: Bool { permissions.contains("Delete") }
 }
@@ -98,11 +104,32 @@ struct GDue: Identifiable, Equatable {
     var recurring = false
     var muted = false
     var tags: [String] = []
+    /// The service goal this reminder belongs to (0.9), as its job (no goalParentId) or one of its lines.
+    var goalId: String? = nil
+    /// "service" or "inspection".
+    var goalKind = ""
+    /// For a line: the job's reminder id.
+    var goalParentId: Int? = nil
+    /// For a line shown on its own row: the job's name.
+    var goalName = ""
+    /// For a job, after Goals.nest: every line, with whether it is due with the job and folded into its row.
+    var goalLines: [GoalLine] = []
 
+    var isGoalParent: Bool { goalId != nil && goalParentId == nil }
+    var isGoalLine: Bool { goalId != nil && goalParentId != nil }
+    /// The lines folded into this job's row.
+    var nestedLines: [GDue] { goalLines.filter(\.nested).map(\.due) }
     var hasDate: Bool { dueDate != nil }
     var hasOdometer: Bool { dueOdometer != nil }
     /// Lower is sooner: the same order as the web garage.
     var sortKey: Double { Double(status.rawValue) * 1_000_000 + Double(estimatedDays ?? 99_999) }
+}
+
+/// One line of a service goal, as its job's row and checklist show it.
+struct GoalLine: Equatable {
+    var due: GDue
+    var dueWith: Bool
+    var nested: Bool
 }
 
 struct GFile: Identifiable, Hashable {
@@ -155,13 +182,29 @@ struct GStats {
     var costPerDistance: Double?
 }
 
-struct GCanaryDevice { let id: String; let name: String; let linkCode: String?; let firmware: String }
+/// The car's CANary device as Glovebox knows it. `seenAt`: unix seconds of its last check-in (0 from a server before 0.8).
+/// `odometer` is the last reading CANary wrote to the car (the car's unit), at `odometerAt` (unix seconds); 0 for none yet.
+struct GCanaryDevice {
+    let id: String; let name: String; let linkCode: String?; let firmware: String; var seenAt: Int64 = 0; var vin = ""
+    var odometer = 0; var odometerAt: Int64 = 0; var recordsOdometer = true
+}
 
 /// A safety recall for the model and year (NHTSA), from Glovebox's last check.
 struct GRecall: Identifiable { let campaign: String; let component: String; let summary: String; let remedy: String; let date: String; let parkIt: Bool; var id: String { campaign } }
 
+/// A service reset on the dash that CANary saw (Volkswagen's oil wear counter back to 0), with no service record yet.
+struct GServiceReset: Identifiable {
+    let tripId: String; let date: String; let odometer: Int?; let item: String; let name: String; let description: String
+    var id: String { tripId + item }
+}
+
 /// A fill-up CANary noticed that has no fuel record yet.
-struct GFillUp: Identifiable { let tripId: String; let date: String; let odometer: Int?; let from: Int; let to: Int; var id: String { tripId } }
+struct GFillUp: Identifiable {
+    let tripId: String; let date: String; let odometer: Int?; let from: Int; let to: Int
+    /// The engine computer's count of the fuel used since the fill-up before, in the person's volume unit.
+    var estFuel: Double? = nil; var estFuelUnit: String = ""
+    var id: String { tripId }
+}
 
 struct GVehicle: Identifiable {
     let id: Int
@@ -180,6 +223,7 @@ struct GVehicle: Identifiable {
     let notes: [GNote]
     let documents: [GDocument]
     var fillUps: [GFillUp] = []
+    var serviceResets: [GServiceReset] = []
     var recalls: [GRecall] = []
     var identifier = ""
     var tags: [String] = []
@@ -192,6 +236,11 @@ struct GVehicle: Identifiable {
     var history: [GHistory] = []
     var counts: [String: Int] = [:]
     var stats = GStats()
+    /// What was logged on this car lately, most recent first: what its description fields suggest first (0.9).
+    var recentDescriptions: [String] = []
+
+    /// What's due as the web overview lists it: a service goal's lines folded into their job's row (Goals.nest).
+    var rows: [GDue] { Goals.nest(due) }
 
     var name: String {
         let parts = [year > 0 ? String(year) : "", make, model].filter { !$0.isEmpty }
@@ -225,12 +274,14 @@ enum GarageParser {
         let server = root["server"] as? [String: Any] ?? [:]
         var account = GAccount()
         if let a = root["account"] as? [String: Any] {
-            account = GAccount(known: true, name: str(a["name"]), permissions: Set(strings(a["permissions"])), sections: strings(a["sections"]), hideCosts: bool(a["hideCosts"]))
+            account = GAccount(known: true, name: str(a["name"]), permissions: Set(strings(a["permissions"])), sections: strings(a["sections"]), hideCosts: bool(a["hideCosts"]),
+                               owner: bool(a["owner"]), admin: bool(a["admin"]))
         }
         var seen = Set<Int>()
         return GarageData(version: str(root["version"]), canaryOnServer: bool(server["canary"]), serverAuth: bool(server["auth"]), serverVersion: str(server["glovebox"]),
                           locale: str(server["locale"]), currency: str(server["currency"]), account: account,
-                          vehicles: list(root["vehicles"]).map(vehicle).filter { seen.insert($0.id).inserted })
+                          vehicles: list(root["vehicles"]).map(vehicle).filter { seen.insert($0.id).inserted },
+                          serviceNames: names(root["serviceNames"]))
     }
 
     private static func vehicle(_ o: [String: Any]) -> GVehicle {
@@ -238,7 +289,11 @@ enum GarageParser {
         if let d = o["canaryDevice"] as? [String: Any] {
             let code = str(d["linkCode"])
             device = GCanaryDevice(id: str(d["id"]), name: str(d["name"]),
-                                   linkCode: code.count == 6 && code.allSatisfy { $0.isASCII && $0.isNumber } ? code : nil, firmware: str(d["firmware"]))
+                                   linkCode: code.count == 6 && code.allSatisfy { $0.isASCII && $0.isNumber } ? code : nil, firmware: str(d["firmware"]),
+                                   seenAt: max(0, (d["seenAt"] as? NSNumber)?.int64Value ?? 0), vin: str(d["vin"]),
+                                   odometer: max(0, (d["odometer"] as? NSNumber)?.intValue ?? 0),
+                                   odometerAt: max(0, (d["odometerAt"] as? NSNumber)?.int64Value ?? 0),
+                                   recordsOdometer: (d["recordsOdometer"] as? Bool) ?? true)
         }
         let image = str(o["image"])
         let stats = o["stats"] as? [String: Any] ?? [:]
@@ -259,8 +314,13 @@ enum GarageParser {
                           description: str(d["description"]), files: files(d["files"]))
             }.filter { !$0.files.isEmpty && docIds.insert($0.id).inserted },
             fillUps: list(o["fillUps"]).map { f in
-                GFillUp(tripId: str(f["tripId"]), date: str(f["date"]), odometer: intOrNil(f["odometer"]), from: int(f["from"]), to: int(f["to"]))
+                GFillUp(tripId: str(f["tripId"]), date: str(f["date"]), odometer: intOrNil(f["odometer"]), from: int(f["from"]), to: int(f["to"]),
+                        estFuel: dbl(f["estFuel"]).flatMap { $0 > 0 && $0 < 1000 ? $0 : nil }, estFuelUnit: str(f["estFuelUnit"]))
             }.filter { fillIds.insert($0.id).inserted },
+            serviceResets: list(o["serviceResets"]).map { r in
+                GServiceReset(tripId: str(r["tripId"]), date: str(r["date"]), odometer: intOrNil(r["odometer"]), item: str(r["item"]),
+                              name: str(r["name"]), description: str(r["description"]))
+            },
             recalls: list(o["recalls"]).map { r in
                 GRecall(campaign: str(r["campaign"]), component: str(r["component"]), summary: str(r["summary"]), remedy: str(r["remedy"]),
                         date: str(r["date"]), parkIt: bool(r["parkIt"]))
@@ -278,7 +338,15 @@ enum GarageParser {
             counts: counts,
             stats: GStats(fuelEconomy: str(stats["fuelEconomy"]), fuelEconomyUnit: str(stats["fuelEconomyUnit"]),
                           lastFuelDate: str(stats["lastFuelDate"]).isEmpty ? nil : str(stats["lastFuelDate"]), openPlans: int(stats["openPlans"]),
-                          costThisYear: dbl(stats["costThisYear"]), costTotal: dbl(stats["costTotal"]), costPerDistance: dbl(stats["costPerDistance"])))
+                          costThisYear: dbl(stats["costThisYear"]), costTotal: dbl(stats["costTotal"]), costPerDistance: dbl(stats["costPerDistance"])),
+            recentDescriptions: names(o["recentDescriptions"]))
+    }
+
+    /// A list of names, trimmed, each once whatever its letters' case, none empty or overlong.
+    static func names(_ a: Any?) -> [String] {
+        var seen = Set<String>()
+        return strings(a).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && $0.count <= 120 && seen.insert($0.lowercased()).inserted }
     }
 
     static func due(_ d: [String: Any]) -> GDue {
@@ -290,7 +358,9 @@ enum GarageParser {
                     status: DueStatus.parse(str(d["status"])) ?? .of(urgency), estimatedDays: intOrNil(d["estimatedDays"]),
                     progress: dbl(d["progress"]).map { min(max($0, 0), 1) }, headsUpMark: dbl(d["headsUpMark"]).map { min(max($0, 0), 1) },
                     headsUpDistance: max(0, int(d["headsUpDistance"])), headsUpDays: max(0, int(d["headsUpDays"])),
-                    recurring: bool(d["recurring"]) || bool(d["isRecurring"]), muted: bool(d["muted"]), tags: strings(d["tags"]))
+                    recurring: bool(d["recurring"]) || bool(d["isRecurring"]), muted: bool(d["muted"]), tags: strings(d["tags"]),
+                    goalId: str(d["goalId"]).isEmpty ? nil : str(d["goalId"]), goalKind: str(d["goalKind"]),
+                    goalParentId: intOrNil(d["goalParentId"]).flatMap { $0 > 0 ? $0 : nil })
     }
 
     /// Stored files and web links; anything else (another site's path, a script) is left out.

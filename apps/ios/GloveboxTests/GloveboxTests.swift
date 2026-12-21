@@ -86,6 +86,26 @@ final class GarageTests: XCTestCase {
         XCTAssertFalse(g.full)
     }
 
+    func testReadsWhatA08ServerAddsForCanary() throws {
+        let text = String(decoding: sample, as: UTF8.self)
+            .replacingOccurrences(of: "\"vehicles\":[", with: "\"account\":{\"name\":\"root\",\"permissions\":[\"View\",\"Edit\"],\"owner\":true,\"admin\":true},\"vehicles\":[")
+            .replacingOccurrences(of: "\"firmware\":\"0.3.0\"}", with: "\"firmware\":\"0.4.0\",\"seenAt\":1766246400,\"vin\":\"WBA4B3C55GG123456\",\"odometer\":61234,\"odometerAt\":1766246000,\"recordsOdometer\":false}")
+        let g = try GarageParser.parse(Data(text.utf8))
+        XCTAssertTrue(g.account.owner)
+        XCTAssertTrue(g.account.admin)
+        XCTAssertEqual(g.vehicles[0].canaryDevice?.seenAt, 1766246400)
+        XCTAssertEqual(g.vehicles[0].canaryDevice?.vin, "WBA4B3C55GG123456")
+        XCTAssertEqual(g.vehicles[0].canaryDevice?.odometer, 61234)
+        XCTAssertEqual(g.vehicles[0].canaryDevice?.odometerAt, 1766246000)
+        XCTAssertEqual(g.vehicles[0].canaryDevice?.recordsOdometer, false)
+        let older = try GarageParser.parse(sample)
+        XCTAssertFalse(older.account.owner)
+        XCTAssertEqual(older.vehicles[0].canaryDevice?.seenAt, 0)
+        XCTAssertEqual(older.vehicles[0].canaryDevice?.vin, "")
+        XCTAssertEqual(older.vehicles[0].canaryDevice?.odometer, 0)
+        XCTAssertEqual(older.vehicles[0].canaryDevice?.recordsOdometer, true)
+    }
+
     func testReadsTheLinkCode() {
         XCTAssertEqual(Links.parse("glovebox://link?server=https%3A%2F%2Fcars.example.com%2F&token=0123456789abcdef0123456789abcdef"),
                        Links.Link(server: "https://cars.example.com", token: "0123456789abcdef0123456789abcdef"))
@@ -140,6 +160,85 @@ final class DueTests: XCTestCase {
         XCTAssertEqual(Due.span(16), "2 weeks")
         XCTAssertNil(Due.parseDate("2026-02-30"))
         XCTAssertNil(Due.parseDate("12/01/2026"))
+    }
+}
+
+/// Service goals (0.9): the same cases as the server's tools/goal-regression and the Android GoalsTest.
+final class GoalsTests: XCTestCase {
+    private func item(_ id: Int, _ name: String, _ urgency: Urgency, est: Int?, days: Int = 0, dist: Int = 0, date: String? = "2027-01-01", odo: Int? = 50000,
+                      goal: String? = nil, parent: Int? = nil, kind: String = "service") -> GDue {
+        GDue(id: id, description: name, urgency: urgency, dueDate: date, dueOdometer: odo, dueDays: days, dueDistance: dist, notes: "",
+             status: urgency == .pastDue ? .overdue : urgency == .veryUrgent ? .urgent : urgency == .urgent ? .soon : .ok, estimatedDays: est,
+             recurring: true, goalId: goal, goalKind: kind, goalParentId: parent)
+    }
+    private func sorted(_ items: [GDue]) -> [GDue] { items.sorted { a, b in a.sortKey != b.sortKey ? a.sortKey < b.sortKey : a.description < b.description } }
+
+    func testLinesFoldIntoTheirJobUnlessTheyComeUpSooner() {
+        let rows = Goals.nest(sorted([
+            item(1, "Oil change", .urgent, est: 10, goal: "g1"),
+            item(2, "Oil filter", .urgent, est: 10, goal: "g1", parent: 1),
+            item(3, "Tire rotation", .pastDue, est: -5, goal: "g1", parent: 1),
+            item(4, "Engine air filter", .notUrgent, est: 400, goal: "g1", parent: 1),
+            item(5, "Cabin filter", .notUrgent, est: 35, goal: "g1", parent: 1),
+            item(6, "Wipers", .notUrgent, est: 20),
+        ]))
+        XCTAssertEqual(rows.map(\.id), [3, 1, 6])
+        let job = rows.first { $0.id == 1 }!
+        XCTAssertEqual(job.nestedLines.map(\.id), [2, 5, 4])
+        XCTAssertEqual(Set(job.goalLines.map(\.due.id)), [2, 3, 4, 5])
+        let with = Dictionary(uniqueKeysWithValues: job.goalLines.map { ($0.due.id, $0.dueWith) })
+        XCTAssertTrue(with[2]! && with[3]! && with[5]!)
+        XCTAssertFalse(with[4]!)
+        XCTAssertEqual(rows.first { $0.id == 3 }!.goalName, "Oil change")
+    }
+
+    func testAGoalWithoutItsJobDoesNothing() {
+        let rows = Goals.nest(sorted([item(2, "Oil filter", .urgent, est: 10, goal: "g1", parent: 1), item(3, "Tires", .urgent, est: 10, goal: "g1", parent: 1)]))
+        XCTAssertEqual(rows.map(\.id), [2, 3])
+    }
+
+    func testDueTogetherByDistanceOrDateAlone() {
+        let job = item(1, "Inspection", .notUrgent, est: nil, dist: 3000, date: nil)
+        XCTAssertTrue(Goals.together(job, item(2, "Belts", .notUrgent, est: nil, dist: 3900, date: nil)))
+        XCTAssertFalse(Goals.together(job, item(3, "Plugs", .notUrgent, est: nil, dist: 4100, date: nil)))
+        let dateJob = item(4, "Inspection", .notUrgent, est: nil, days: 100, odo: nil)
+        XCTAssertFalse(Goals.together(dateJob, item(5, "Horn", .notUrgent, est: nil, days: 131, odo: nil)))
+    }
+
+    func testNotesAndSuggestions() {
+        XCTAssertEqual(Goals.note(kind: "service", done: ["Oil filter"], notDone: ["Cabin filter"]), "Done: Oil filter\nNot done (still due): Cabin filter")
+        XCTAssertEqual(Goals.note(kind: "inspection", done: ["Lights"], notDone: ["Horn"]), "Passed: Lights\nFailed (still due): Horn")
+        XCTAssertEqual(Goals.withNote(" Synthetic ", "Done: Oil filter"), "Synthetic\n\nDone: Oil filter")
+        let recent = ["oil change", "Bumper"], catalog = ["Oil change", "Oil filter", "Engine air filter", "Tire rotation"]
+        XCTAssertEqual(Goals.suggestions(recent: recent, catalog: catalog, typed: "", limit: 3), ["oil change", "Bumper", "Oil filter"])
+        XCTAssertEqual(Goals.suggestions(recent: recent, catalog: catalog, typed: "filter"), ["Oil filter", "Engine air filter"])
+        XCTAssertEqual(Goals.suggestions(recent: recent, catalog: catalog, typed: "oil"), ["oil change", "Oil filter"])
+        XCTAssertEqual(Goals.suggestions(recent: recent, catalog: catalog, typed: "Oil change"), [])
+    }
+
+    func testTheSyncCarriesGoalsNamesAndRecentDescriptions() throws {
+        let json = """
+        {"version":"x","server":{},"account":{"name":"a"},"serviceNames":["Oil change"," Spark plugs ","oil change",""],
+         "vehicles":[{"id":1,"recentDescriptions":["Oil change"],"due":[
+           {"id":10,"description":"Oil change","urgency":"Urgent","status":"soon","goalId":"g1","goalKind":"service"},
+           {"id":11,"description":"Oil filter","urgency":"Urgent","status":"soon","goalId":"g1","goalKind":"service","goalParentId":10},
+           {"id":12,"description":"Wipers","urgency":"NotUrgent","status":"ok","goalId":null,"goalParentId":null}]}]}
+        """
+        let g = try GarageParser.parse(Data(json.utf8))
+        XCTAssertEqual(g.serviceNames, ["Oil change", "Spark plugs"])
+        let v = g.vehicles[0]
+        XCTAssertEqual(v.recentDescriptions, ["Oil change"])
+        XCTAssertTrue(v.due[0].isGoalParent)
+        XCTAssertEqual(v.due[1].goalParentId, 10)
+        XCTAssertEqual(v.rows.map(\.id), [10, 12])
+    }
+
+    func testTheOutboxKeepsTheLinesToMoveOn() {
+        let item = OutboxItem(id: 5, kind: "service", vehicleId: 1, body: ["description": "Oil change"], reminderId: 10, alsoDone: [11, 12])
+        let back = OutboxItem.parse(OutboxItem.write([item]))
+        XCTAssertEqual(back.first?.alsoDone, [11, 12])
+        let old = OutboxItem.parse(Data(#"[{"v":2,"id":1,"kind":"service","vehicleId":1,"body":{},"error":"","attachments":[],"reminderId":3}]"#.utf8))
+        XCTAssertEqual(old.first?.alsoDone, [])
     }
 }
 
