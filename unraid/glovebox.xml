@@ -22,8 +22,24 @@
   <Screenshot>https://raw.githubusercontent.com/pereverti/glovebox/main/docs/screenshots/mobile-overview-dark.png</Screenshot>
   <Screenshot>https://raw.githubusercontent.com/pereverti/glovebox/main/docs/screenshots/mobile-note-light.png</Screenshot>
   <Screenshot>https://raw.githubusercontent.com/pereverti/glovebox/main/docs/screenshots/report-summary.png</Screenshot>
-  <Date>2026-12-19</Date>
+  <Date>2026-12-21</Date>
   <Changes>
+### 0.10.0 (2026-12-21)
+- CANary 0.6: an oil change reset on the dash is noticed and the apps offer to log it; drives upload packed, about a sixth of the size
+- New CANary checks on oil level, battery charge and fuel pump effort, and a Watched list of figures followed week by week (misfires per cylinder, fuel in the oil, battery resistance)
+### 0.9.1 (2026-12-21)
+- CANary, from its first real drives: a reading that never changes gets no verdict (no more "critical" every drive from a dead sensor), drives dated 2110 and the U3FFF filler code ignored, the car's own tests only "close" when they really are
+- Fill-ups CANary notices come with the fuel the engine counted since the last one; pre-ignition check explained
+### 0.9.0 (2026-12-21)
+- Service goals: group reminders into one repeating job (oil change and its filters, a state inspection and its points); lines due with it show in its row and its notification, and Log it ticks them off. Starters for oil, brakes, inspection and the big interval. Thanks @dambry (#14)
+- Description fields suggest what the car had done lately and a shared list of service types you can add to in Settings
+### 0.8.1 (2026-12-20)
+- Phone apps show the odometer CANary records, so it's clear a car with CANary needs no OBD dongle
+- Android Drive tab works for a CANary car; plainer wording throughout both apps
+### 0.8.0 (2026-12-20)
+- New Admin page: add people with a password and their cars, link their phones by QR code, see and remove every phone and key, CANary devices, sign-in and the server address in one place
+- CANary setup from the phone works for the owner account, can switch CANary on, picks the car by VIN, and finishes only once Glovebox has heard from the device
+- CANary keys replace themselves cleanly; Fix it on the phone when something's wrong
 ### 0.7.1 (2026-12-19)
 - Phone apps: Settings redone as one short list, easier to find your way around
 - CANary set up from the phone in a few guided steps: no code for the first phone (CANary 0.4.0), address, car and key handed over by the app
