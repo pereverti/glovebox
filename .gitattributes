@@ -2,6 +2,11 @@
 # rather than attempting to merge upstream's independent build pipeline.
 /.github/workflows/build.yml merge=fork-owned-build
 
+# The fork owns its README because installation and distribution instructions
+# must point to the fork's image and workflows. Upstream README changes are
+# reviewed and adapted separately instead of causing automatic sync conflicts.
+/README.md merge=fork-owned-readme
+
 # Unraid templates are upstream-maintained but must point to this fork.
 /templates/glovebox.xml merge=fork-owned-unraid-template
 /unraid/glovebox.xml merge=fork-owned-unraid-template

@@ -54,6 +54,7 @@ void cn_log(cn_engine *e, char level, const char *fmt, ...)
     cn_event copy = *ev;
     unlock(e);
     va_end(ap);
+    cn_trace(e, "log", "%c %s", level, copy.text);
     fprintf(stderr, "[canary %c] %s\n", level, copy.text);
     const char *dir = e->pf.data_dir ? e->pf.data_dir(e->pf.ctx) : NULL;
     if (dir) {
@@ -432,7 +433,9 @@ static bool load_profile(cn_engine *e, const char *id)
 static void pick_profile_for_vin(cn_engine *e, char *out, size_t n)
 {
     cn_strlcpy(out, "generic-obd2", n);
-    char *index = e->loader(e->loader_ctx, CN_PROFILE_INDEX);
+    char *index = e->loader(e->loader_ctx, CN_PROFILE_MATCHES);
+    bool brief = index != NULL; /* it says itself which car each is for */
+    if (!brief) index = e->loader(e->loader_ctx, CN_PROFILE_INDEX);
     cJSON *d = index ? cJSON_Parse(index) : NULL;
     free(index);
     int best = 0;
@@ -441,9 +444,9 @@ static void pick_profile_for_vin(cn_engine *e, char *out, size_t n)
     {
         const cJSON *id = cJSON_GetObjectItemCaseSensitive(it, "id");
         if (!cJSON_IsString(id)) continue;
-        char *doc = e->loader(e->loader_ctx, id->valuestring);
-        if (!doc) continue;
-        int score = cn_profile_match_vin(doc, e->vin);
+        char *doc = brief ? NULL : e->loader(e->loader_ctx, id->valuestring);
+        if (!brief && !doc) continue;
+        int score = brief ? cn_profile_match(it, e->vin) : cn_profile_match_vin(doc, e->vin);
         free(doc);
         if (score > best) {
             best = score;
@@ -499,12 +502,17 @@ cn_engine *cn_engine_create(const cn_platform *pf, cn_profile_loader loader, voi
     load_state(e);
     cn_link_load_code(e);
     e->fuel_last = NAN;
+    char *packs = e->pf.kv_load ? e->pf.kv_load(e->pf.ctx, "packs") : NULL;
+    e->outbox.wanted = packs && *packs == '1';
+    free(packs);
+    e->outbox.rev = 1;
     char *fl = e->pf.kv_load ? e->pf.kv_load(e->pf.ctx, "fuel_last") : NULL;
     if (fl && *fl) e->fuel_last = atof(fl);
     free(fl);
     e->boot_count++;
     float v = pf->vbat ? pf->vbat(pf->ctx) : NAN;
     e->has_vbat = !isnan(v);
+    cn_trace_apply(e);
     cn_log(e, 'i', "CANary %s on %s (%s), boot %u", CN_FW_VERSION, board, device_id, (unsigned)e->boot_count);
     cn_engine_reload_profile(e);
     if (!e->profile) {
@@ -527,8 +535,10 @@ void cn_engine_destroy(cn_engine *e)
         free(e->report->mem);
         free(e->report);
     }
-    free(e->part_body);
+    for (int i = 0; i < CN_PARTS_KEPT; i++) free(e->parts[i].body);
     if (e->trip.active) cn_trip_end(e, "shutdown");
+    cn_outbox_free(e);
+    cn_trace_free(e);
     if (e->can_open && e->pf.can_close) e->pf.can_close(e->pf.ctx);
     cn_profile_free(e->profile);
     free(e->vars);
@@ -543,6 +553,9 @@ void cn_net_update(cn_engine *e, const cn_net_status *st)
     if (st->connected && !was) {
         e->sync.connected_since_ms = now_ms(e);
         e->sync.did_connect_sync = false;
+        /* a new connection starts with a clean slate: what failed on the last one says nothing about this one */
+        e->sync.failures = 0;
+        e->sync.last_attempt_ms = 0;
     }
     unlock(e);
     if (st->connected && (!was || st->via_phone != was_phone)) {
@@ -1163,6 +1176,7 @@ static void run_adhoc(cn_engine *e)
 static void set_state(cn_engine *e, int vs)
 {
     if (e->vs == vs) return;
+    cn_trace(e, "car", "%s -> %s after %llds, battery %.2f V", cn_vs_name(e->vs), cn_vs_name(vs), (long long)((now_ms(e) - e->vs_since_ms) / 1000), (double)e->vbat);
     e->vs = vs;
     e->vs_since_ms = now_ms(e);
 }
@@ -1229,6 +1243,10 @@ bool cn_power_can_sleep(cn_engine *e, char *why, size_t why_len)
         ok = true;
     } else if (off_for < (int64_t)e->cfg.sleep_delay_s * 1000)
         reason = "waiting before sleep";
+    else if (e->outbox.live && !e->trip.active && off_for < (int64_t)e->cfg.sleep_delay_s * 1000 + 3 * 60 * 1000)
+        reason = "getting the last drive ready";
+    else if (e->outbox.phones > 0 && cn_outbox_waiting(e) > 0 && off_for < (int64_t)e->cfg.sleep_delay_s * 1000 + 15 * 60 * 1000)
+        reason = "a phone is collecting drives";
     else if ((e->sync.busy || (e->sync.pending_trips > 0 && e->net.connected)) &&
              off_for < (int64_t)e->cfg.sleep_delay_s * 1000 + 15 * 60 * 1000)
         reason = "upload in progress";
