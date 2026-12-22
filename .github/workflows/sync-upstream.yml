@@ -69,8 +69,9 @@ jobs:
           # changes to that one file are intentionally left for manual review/adaptation.
           # The path-specific merge driver prevents routine upstream edits from blocking sync.
           git config merge.fork-owned-build.driver true
+          git config merge.fork-owned-readme.driver true
           git config merge.fork-owned-unraid-template.driver true
-          git check-attr merge -- .github/workflows/build.yml templates/glovebox.xml unraid/glovebox.xml
+          git check-attr merge -- .github/workflows/build.yml README.md templates/glovebox.xml unraid/glovebox.xml
 
           # Never force-push. Other conflicts still abort and leave main untouched.
           if ! git merge --no-edit upstream/main; then
@@ -114,7 +115,7 @@ jobs:
             echo "upstream_changed=true" >> "$GITHUB_OUTPUT"
           fi
 
-          echo "The fork-owned build workflow was preserved. Unraid templates were refreshed from upstream with fork repository references rewritten and XML validation passed." >> "$GITHUB_STEP_SUMMARY"
+          echo "The fork-owned build workflow and README were preserved. Unraid templates were refreshed from upstream with fork repository references rewritten and XML validation passed." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Push updated fork main
         if: steps.sync.outputs.upstream_changed == 'true'
@@ -144,7 +145,7 @@ jobs:
           cat > "$RUNNER_TEMP/main-to-custom-pr.md" <<'EOF'
           This pull request promotes the latest reviewed upstream code from **pereverti/glovebox:main** into **pereverti/glovebox:custom**.
 
-          - The `main` branch is synchronized directly from **au12/glovebox:main**.
+          - The `main` branch tracks **au12/glovebox:main**, except for fork-owned files such as the build workflow and README.
           - This is the only routine code-integration PR: `main` → `custom`.
           - Review the upstream changes and check for conflicts with custom patches before merging.
           - Docker production images are built from `custom`, never from the fork's `main`.
