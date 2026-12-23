@@ -64,6 +64,7 @@ object DebugMode {
         if (on) Settings.get(app).update { putLong("debugUntil", System.currentTimeMillis() / 1000 + AUTO_OFF_DAYS * 86_400L) } else Settings.get(app).update { remove("debugUntil") }
         Trace.set(on)
         EventLog.log("Debug mode ${if (on) "on" else "off"}")
+        com.au12.glovebox.canary.PhoneCanary.configure(app)
         scope.launch {
             val r = server(app, on)
             withContext(Dispatchers.Main) { said(r) }
@@ -95,6 +96,7 @@ object DebugMode {
     /** Marks this moment in the record, so what happened then is easy to find. */
     fun mark(note: String) {
         Trace.write("mark", note.ifBlank { "moment marked" })
-        scope.launch { com.au12.glovebox.service.CanaryLinkService.api("POST", "/api/mark", null, JSONObject().put("note", note.take(60)).toString()) }
+        val body = JSONObject().put("note", note.take(60)).toString()
+        scope.launch { com.au12.glovebox.service.CanaryLinkService.api("POST", "/api/mark", null, body) ?: com.au12.glovebox.canary.PhoneCanary.api("POST", "/api/mark", null, body) }
     }
 }
