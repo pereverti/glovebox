@@ -17,15 +17,19 @@ The version is the one line in the [`VERSION`](../VERSION) file. The build turns
 
 ## Tests
 
-Run both before pushing. Ordinary pushes don't start any workflow, so nothing else will catch a mistake before the next release.
+Run them before pushing. Ordinary pushes don't start any workflow, so nothing else will catch a mistake before the next release.
 
 ```
 dotnet run --project tools/CanarySelfTest
+dotnet run --project tools/cars-regression
 dotnet run --project tools/odometer-regression/OdometerRegression.csproj -c Release
+dotnet run --project tools/calendar-date-regression/CalendarDateRegression.csproj -c Release
+dotnet run --project tools/goal-regression/GoalRegression.csproj -c Release
 dotnet publish -c Release -o out && python3 tools/smoke/smoke.py out
 ```
 
 - **`tools/CanarySelfTest`** checks the CANary analysis against the device firmware it was ported from: the expression test vectors both share, a recorded drive whose verdicts the device computed itself, and the rule that merging one drive changes nothing.
+- **`tools/cars-regression`** plays a garage: CANarys that move from car to car, new cars, cars alike without VINs, a car that gives none, a mistyped VIN, someone else's car, two senders of one drive, who drove, and what the VIN rules and the lookup's answers make of real ones. All VINs in it are made up.
 - **`tools/odometer-regression`** checks that an odometer reading inserted automatically (from a service, repair or fuel record) takes its starting point from the reading before it in date order, and splits the interval it lands in, without touching a hand-adjusted starting point.
 - **`tools/calendar-date-regression`** runs against the real LiteDB engine: a date written while the server ran in one time zone must read as the same day in another, real timestamps must not move, and what Glovebox writes must be exactly what LubeLogger writes (it reads Glovebox's records back with LubeLogger's own mapping).
 - **`tools/smoke/smoke.py`** starts the built app on an empty data folder and checks what a release must never break: CANary is off and invisible on a new server, the switch turns it on, a device can check in and upload a drive that is analysed into a report, switching it off keeps the files, backups carry CANary's data and restore it, a server that already has CANary data starts with the switch on, and the apps' API works for every record kind, including on a server whose language writes decimals with a comma. It needs Python 3.9 or newer and nothing else.
@@ -52,12 +56,20 @@ RIG_APP=/tmp/ios-app tools/link-rig/run.sh ../CANary/build-host/canary-sim out
 ```
 
 The scenarios: `clean`, `slow`, `drops` (every few seconds), `stalls`, `offline` (the phone has no internet at first),
-`restart` (CANary is killed halfway), `two-phones`, and `bluetooth` (switched off and on, iPhone only). Name one to run
-only that. Each ends with every drive on the server and CANary told so, or it fails.
+`restart` (CANary is killed halfway), `bluetooth` (switched off and on, iPhone only), `two-phones` (the second steps in when the
+first is gone), `take` (the second takes over in the middle of a copy), `new-car` (one that isn't in the garage, then added),
+`moved` (unplugged and put in another car, with drives of both waiting) and `no-vin` (its person says which car it is). Name one
+to run only that. Each ends with every drive on the server, on the right car, and CANary told so, or it fails; with two phones it
+also fails when CANary ever had both.
+
+**Against the release before,** one side at a time, since people update in any order: `RIG_CLASSES` takes the Android app's compiled
+classes from another checkout, `RIG_APP` an iPhone program built from one, and `canary-sim` and the server are arguments anyway.
+A server before 0.14 also wants `RIG_OLD_SERVER=1`, a simulator before 0.10 `RIG_VIN=3VV2B7AX5JM012345`.
 
 `apps/ios/tools/check-app.sh` needs a Swift toolchain ([swift.org](https://www.swift.org/install/)) and stands in for
 CoreBluetooth and the few other Apple frameworks the app uses outside its screens (`apps/ios/tools/stand-ins`). It
-also catches most compile errors before CI does; the screens themselves are only compiled there.
+also catches most compile errors before CI does; the screens themselves are only compiled there, and
+photographed by the workflow **iPhone screens** ([Screenshots](#screenshots)).
 
 **The apps' tests without an emulator or a Mac:** `apps/android/tools/plain-tests.sh` and `apps/ios/tools/plain-tests.sh`.
 
@@ -76,11 +88,19 @@ They found that no drive recorded through a dongle had ever left a phone: the en
 
 ```
 pip install playwright && playwright install chromium
-cd out && ./CarCareTracker &            # an empty data folder
+cd out && LANG=en_US.UTF-8 ./CarCareTracker &            # an empty data folder
 python3 tools/screens/screens.py http://127.0.0.1:8080 docs/screenshots
 ```
 
 Retake them after any change people can see.
+
+The apps have theirs from tests that show each screen with made-up data:
+
+- **Android**, on any computer: `apps/android $ ./gradlew :app:testDebugUnitTest --tests '*ScreensTest*' -PrecordScreenshots`
+  writes `docs/screenshots/android-*.png`.
+- **iPhone**, on a Mac in CI: start **iPhone screens** by hand (`.github/workflows/screens.yml`) and look at the run's artifact
+  `ios-screens`. The test is `apps/ios/GloveboxScreens`, the made-up server it asks is `apps/ios/tools/screens-server.py`.
+  Look at them before a release that changes the iPhone app: compiling says nothing about how a screen looks.
 
 ## Releases
 
@@ -94,7 +114,7 @@ Nobody pushes a tag. The workflow below sees a version that has no tag yet and d
 
 ## Continuous integration
 
-There is one workflow, [`.github/workflows/build.yml`](../.github/workflows/build.yml). It runs for releases and when started by hand, and for nothing else: not for pull requests, not for ordinary pushes.
+One workflow does it, [`.github/workflows/build.yml`](../.github/workflows/build.yml). It runs for releases and when started by hand, and for nothing else: not for pull requests, not for ordinary pushes. (`screens.yml` only takes pictures of the iPhone app, by hand.)
 
 - It starts on a push to `main` that changes `VERSION` or `CHANGELOG.md`, and from **Actions > Build and publish > Run workflow**.
 - **Version** reads `VERSION`. On `main`, a version with no `vX.Y.Z` tag yet is a release. It fails straight away if `CHANGELOG.md` has no section for that version.
@@ -111,7 +131,8 @@ If a release fails part-way, fix the cause and start the workflow by hand on `ma
 | --- | --- |
 | `Controllers/CanaryController.cs`, `Logic/CanaryLogic.cs`, `Logic/Canary/`, `Views/Canary/`, `wwwroot/js/canary.js`, `wwwroot/css/canary.css` | The CANary section. See [canary.md](canary.md). |
 | `Logic/Diagnostics/`, `Middleware/RequestTrace.cs`, `Controllers/DiagnosticsController.cs`, `Views/ServerAdmin/_Diagnostics.cshtml`, `wwwroot/js/debug.js` | Debug mode and reports. See [debug.md](debug.md). |
-| `apps/android/.../canary/`, `apps/ios/Glovebox/Sources/` (`LinkSession`, `CourierStore`, `Courier`, `Deliverer`, `Checkup`, `VinGuess`) | The phone as a courier for CANary; the same code twice, in Kotlin and Swift |
+| `Logic/CanaryRouter.cs`, `Logic/Canary/CanaryCars.cs`, `Helper/Vin.cs`, `Logic/VinDecoder.cs`, `Controllers/AppApiController.Cars.cs`, `Views/Shared/_NewCars.cshtml`, `_VinLabel.cshtml`, `_CanaryStays.cshtml` | Which car a CANary is in, new cars, VINs. See [canary.md](canary.md#which-car-a-canary-is-in) and [vin.md](vin.md). |
+| `apps/android/.../canary/`, `apps/ios/Glovebox/Sources/` (`LinkSession`, `CourierStore`, `Courier`, `Deliverer`, `Checkup`, `VinGuess`, `Vin`, `CarNow`) | The phone as a courier for CANary; the same code twice, in Kotlin and Swift |
 | `wwwroot/css/glovebox.css`, `wwwroot/js/glovebox.js` | Glovebox's redesign on top of LubeLogger's pages |
 | `unraid/glovebox.xml`, `icon.png` | The Unraid template and its icon |
 | `templates/glovebox.xml`, `glovebox-icon.png` | The same two files at their old addresses, which installed Unraid templates still point at. Keep them identical; the smoke test checks. |
