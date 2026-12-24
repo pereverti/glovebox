@@ -126,12 +126,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Compare file trees so a PR is opened only when main has content
-          # that is not yet present in custom.
-          if git diff --quiet origin/custom HEAD; then
-            echo "needed=false" >> "$GITHUB_OUTPUT"
-          else
+          # GitHub pull requests are based on commits, not tree differences.
+          # custom may intentionally contain fork-specific files/changes, so a
+          # tree diff can be non-empty even when main has no commits to promote.
+          commits_to_promote="$(git rev-list --count origin/custom..HEAD)"
+          echo "Commits in main not reachable from custom: $commits_to_promote"
+          if [ "$commits_to_promote" -gt 0 ]; then
             echo "needed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "needed=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Create or refresh main-to-custom pull request
@@ -177,7 +180,16 @@ jobs:
               --body-file "$RUNNER_TEMP/main-to-custom-pr.md"; then
               pr_number="$(find_promotion_pr)"
               if [ -z "$pr_number" ]; then
-                echo "::error::Could not create the promotion PR and no existing main-to-custom PR was found."
+                # The branches may have become identical in commit history
+                # between the initial check and PR creation. Re-fetch and
+                # re-check before treating this as a real workflow failure.
+                git fetch origin main custom
+                commits_to_promote="$(git rev-list --count origin/custom..origin/main)"
+                if [ "$commits_to_promote" -eq 0 ]; then
+                  echo "No commits remain to promote; GitHub correctly has no PR to create."
+                  exit 0
+                fi
+                echo "::error::Could not create the promotion PR although $commits_to_promote commits remain in main but are not reachable from custom."
                 exit 1
               fi
               gh pr edit "$pr_number" --repo "$GITHUB_REPOSITORY" \
